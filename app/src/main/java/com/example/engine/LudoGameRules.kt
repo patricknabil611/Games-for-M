@@ -1,7 +1,7 @@
 package com.example.engine
 
 /**
- * Pluggable rule configuration interface powering all 9 game modes across all 3 match formats.
+ * Pluggable rule configuration interface powering all 8 game modes across all 3 match formats.
  */
 interface LudoRuleSet {
     val modeId: GameModeId
@@ -15,8 +15,6 @@ interface LudoRuleSet {
     val maxConsecutiveSixes: Int
     val extraRollOnCapture: Boolean
     val extraRollOnHome: Boolean
-    val blockadesEnabled: Boolean
-    val jointTokensEnabled: Boolean
     val requiresCaptureBeforeHomeColumn: Boolean
     val arrowsEnabled: Boolean
     val magicItemsEnabled: Boolean
@@ -43,8 +41,6 @@ data class ComposedRuleSet(
     override val maxConsecutiveSixes: Int = 3,
     override val extraRollOnCapture: Boolean = true,
     override val extraRollOnHome: Boolean = true,
-    override val blockadesEnabled: Boolean = false,
-    override val jointTokensEnabled: Boolean = false,
     override val requiresCaptureBeforeHomeColumn: Boolean = false,
     override val arrowsEnabled: Boolean = false,
     override val magicItemsEnabled: Boolean = false,
@@ -66,12 +62,6 @@ object RuleSetRegistry {
             GameModeId.CLASSIC -> ComposedRuleSet(
                 modeId = mode,
                 matchFormat = format,
-                teamsMode = teams
-            )
-            GameModeId.BLOCKADES -> ComposedRuleSet(
-                modeId = mode,
-                matchFormat = format,
-                blockadesEnabled = true,
                 teamsMode = teams
             )
             GameModeId.QUICK -> ComposedRuleSet(
@@ -97,8 +87,6 @@ object RuleSetRegistry {
             GameModeId.BOMBER -> ComposedRuleSet(
                 modeId = mode,
                 matchFormat = format,
-                blockadesEnabled = true,
-                jointTokensEnabled = true,
                 requiresCaptureBeforeHomeColumn = false,
                 arrowsEnabled = true,
                 magicItemsEnabled = true,

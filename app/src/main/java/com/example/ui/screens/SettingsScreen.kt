@@ -492,10 +492,38 @@ private fun ChangelogDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "v28.05.92.16",
+                            text = "v28.05.92.17",
                             style = MaterialTheme.typography.titleMedium,
                             color = blueOnSurface,
                             fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "• Independent Tokens Only: Removed token pairing (Joint Tokens) and Blockade walls — tokens sharing a square always stay separate and move individually.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Streamlined Mode Lineup: Removed Blockades mode and updated Bomber mode to feature Magic items, Arrow shortcuts, and Chaos events.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v28.05.92.16",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = blueOnSurface,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = "• High Refresh Rate (60 / 90 / 120Hz): Automatically detects your display's refresh rates with time-based animations and an optional live FPS counter.",

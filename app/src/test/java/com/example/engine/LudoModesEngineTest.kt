@@ -28,14 +28,14 @@ class LudoModesEngineTest {
     )
 
     @Test
-    fun `blockades mode prevents opponents from passing or landing on same-color wall and breaks when one leaves`() {
-        val rules = RuleSetRegistry.forMode(GameModeId.BLOCKADES, MatchFormat.ONE_VS_ONE)
+    fun `same-color tokens on the same square stay independent and never pair or form blockades`() {
+        val rules = RuleSetRegistry.forMode(GameModeId.CLASSIC, MatchFormat.ONE_VS_ONE)
         val engine = LudoEngine(rules)
-        val base = engine.createGame(twoPlayers(), GameModeId.BLOCKADES, MatchFormat.ONE_VS_ONE)
+        val base = engine.createGame(twoPlayers(), GameModeId.CLASSIC, MatchFormat.ONE_VS_ONE)
 
         // Place 2 Yellow tokens on non-safe track 5 (Yellow progress 31 -> (26+31)%52 = 5)
-        // Red token 0 at progress 2 -> rolling 3 (lands on 5) or 5 (passes through 5) must BOTH be illegal!
-        val walledState = base.copy(
+        // Red token 0 at progress 2 -> rolling 3 captures BOTH and rolling 5 passes right over!
+        val stackedState = base.copy(
             players = base.players.map { p ->
                 when (p.color) {
                     PlayerColor.RED -> p.copy(tokens = p.tokens.map { if (it.id == 0) it.copy(progress = 2) else it })
@@ -45,30 +45,22 @@ class LudoModesEngineTest {
             }
         )
 
-        assertEquals(mapOf(5 to PlayerColor.YELLOW), engine.activeBlockades(walledState))
-        assertTrue("Cannot land on opponent blockade", engine.applyDiceRoll(walledState, 3) is RollOutcome.NoLegalMoves)
-        assertTrue("Cannot pass through opponent blockade", engine.applyDiceRoll(walledState, 5) is RollOutcome.NoLegalMoves)
-        assertTrue("Can stop before blockade (track 4)", engine.applyDiceRoll(walledState, 2) is RollOutcome.SingleLegalMove)
+        val capRoll = engine.applyDiceRoll(stackedState, 3) as RollOutcome.SingleLegalMove
+        assertEquals(2, capRoll.move.capturedTokens.size)
 
-        // Break blockade by moving Yellow token 1 away from track 5 -> Red can now pass/capture!
-        val brokenWall = walledState.copy(
-            players = walledState.players.map { p ->
-                if (p.color == PlayerColor.YELLOW) {
-                    p.copy(tokens = p.tokens.map { if (it.id == 1) it.copy(progress = 33) else it })
-                } else p
-            }
-        )
-        assertTrue(engine.activeBlockades(brokenWall).isEmpty())
-        val capRoll = engine.applyDiceRoll(brokenWall, 3) as RollOutcome.SingleLegalMove
-        assertEquals(1, capRoll.move.capturedTokens.size)
+        val passRoll = engine.applyDiceRoll(stackedState, 5) as RollOutcome.SingleLegalMove
+        assertEquals(7, passRoll.move.toProgress)
+
+        // Legacy BLOCKADES mode ID migrates cleanly to CLASSIC
+        assertEquals(GameModeId.CLASSIC to null, GameModeId.fromLegacyName("BLOCKADES"))
+        assertFalse(GameModeId.entries.any { it.name == "BLOCKADES" })
     }
 
     @Test
-    fun `joint tokens merge on same square and locked-home rule unlocks after first capture`() {
+    fun `locked-home rule circles outer track until first capture unlocks home column`() {
         val rules = ComposedRuleSet(
             modeId = GameModeId.CLASSIC,
             matchFormat = MatchFormat.ONE_VS_ONE,
-            jointTokensEnabled = true,
             requiresCaptureBeforeHomeColumn = true
         )
         val engine = LudoEngine(rules)
@@ -124,71 +116,6 @@ class LudoModesEngineTest {
         val enterHomeRoll = engine.applyDiceRoll(capOutcome.state, 3) as RollOutcome.MultipleLegalMoves
         val enterHomeMove = enterHomeRoll.moves.first { it.tokenId == 1 }
         assertEquals(52, enterHomeMove.toProgress)
-
-        // 3. Joint Token: two Red tokens on same square merge & move together; single Yellow cannot land on it;
-        //    Yellow Joint Token CAN land on it and captures BOTH Red tokens!
-        val mergeSetup = base.copy(
-            players = base.players.map { p ->
-                when (p.color) {
-                    PlayerColor.RED -> p.copy(
-                        tokens = listOf(
-                            Token(0, PlayerColor.RED, 10),
-                            Token(1, PlayerColor.RED, 7),
-                            Token(2, PlayerColor.RED, Token.BASE_PROGRESS),
-                            Token(3, PlayerColor.RED, Token.BASE_PROGRESS)
-                        )
-                    )
-                    else -> p
-                }
-            }
-        )
-        val mergeRoll = engine.applyDiceRoll(mergeSetup, 3) as RollOutcome.MultipleLegalMoves
-        val afterMerge = engine.applyMove(mergeRoll.state, mergeRoll.moves.first { it.tokenId == 1 }).state
-        val redTokens = afterMerge.playerByColor(PlayerColor.RED)!!.tokens
-        assertTrue("Tokens 0 and 1 must merge into a Joint Token", redTokens[0].isJoint && redTokens[1].isJoint)
-        assertEquals(1, redTokens[0].jointPartnerId)
-        assertEquals(0, redTokens[1].jointPartnerId)
-
-        // Moving the Joint Token moves BOTH tokens using a single die value!
-        val jointTurn = afterMerge.copy(activePlayerIndex = 0)
-        val jointRoll = engine.applyDiceRoll(jointTurn, 2) as RollOutcome.SingleLegalMove
-        assertTrue(jointRoll.move.isJointMove)
-        assertEquals(listOf(0, 1), jointRoll.move.tokenIds)
-        val afterJointMove = engine.applyMove(jointRoll.state, jointRoll.move).state
-        assertEquals(12, afterJointMove.playerByColor(PlayerColor.RED)!!.tokens[0].progress)
-        assertEquals(12, afterJointMove.playerByColor(PlayerColor.RED)!!.tokens[1].progress)
-
-        // Single Yellow token at progress 35 (track 9) rolling 3 to land on Red Joint Token at track 12 -> ILLEGAL!
-        val singleVsJoint = afterJointMove.copy(
-            activePlayerIndex = 1,
-            players = afterJointMove.players.map { p ->
-                if (p.color == PlayerColor.YELLOW) {
-                    p.copy(tokens = p.tokens.map { if (it.id == 0) it.copy(progress = 35) else it })
-                } else p
-            }
-        )
-        assertTrue("Single token cannot land on opponent Joint Token", engine.applyDiceRoll(singleVsJoint, 3) is RollOutcome.NoLegalMoves)
-
-        // Yellow Joint Token (tokens 0 & 1 paired at progress 35, track 9) rolling 3 -> CAPTURES BOTH Red tokens!
-        val jointVsJoint = singleVsJoint.copy(
-            players = singleVsJoint.players.map { p ->
-                if (p.color == PlayerColor.YELLOW) {
-                    p.copy(
-                        tokens = listOf(
-                            Token(0, PlayerColor.YELLOW, 35, jointPartnerId = 1),
-                            Token(1, PlayerColor.YELLOW, 35, jointPartnerId = 0),
-                            Token(2, PlayerColor.YELLOW, Token.BASE_PROGRESS),
-                            Token(3, PlayerColor.YELLOW, Token.BASE_PROGRESS)
-                        )
-                    )
-                } else p
-            }
-        )
-        val jointCapRoll = engine.applyDiceRoll(jointVsJoint, 3) as RollOutcome.SingleLegalMove
-        assertEquals(2, jointCapRoll.move.capturedTokens.size)
-        val afterJointCap = engine.applyMove(jointCapRoll.state, jointCapRoll.move).state
-        assertTrue(afterJointCap.playerByColor(PlayerColor.RED)!!.tokens[0].isInBase)
-        assertTrue(afterJointCap.playerByColor(PlayerColor.RED)!!.tokens[1].isInBase)
     }
 
     @Test

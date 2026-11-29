@@ -173,7 +173,7 @@ class OnlineMultiplayerUnitTest {
         val room = OnlineRoom(
             roomCode = "PLAY42",
             hostUid = "u1",
-            mode = GameModeId.BLOCKADES,
+            mode = GameModeId.ARROW,
             matchFormat = MatchFormat.ONE_VS_ONE,
             turnTimerSeconds = TurnTimerOption.TEN.seconds,
             targetPlayerCount = 2,

@@ -89,8 +89,8 @@ enum class TurnTimerOption(
 }
 
 /**
- * All 9 game modes in Ludo for M:
- * - 6 Main Modes: Classic, Blockades, Quick, Arrow, Magic, Bomber
+ * All 8 game modes in Ludo for M:
+ * - 5 Main Modes: Classic, Quick, Arrow, Magic, Bomber
  * - 3 Extra Modes: Timed, Chaos, Elimination
  */
 enum class GameModeId(
@@ -105,11 +105,6 @@ enum class GameModeId(
     CLASSIC(
         title = "Classic",
         subtitle = "The original race. Bring all 4 tokens home.",
-        isMainMode = true
-    ),
-    BLOCKADES(
-        title = "Blockades",
-        subtitle = "Pair up your tokens to build walls nobody can pass.",
         isMainMode = true
     ),
     QUICK(
@@ -129,7 +124,7 @@ enum class GameModeId(
     ),
     BOMBER(
         title = "Bomber",
-        subtitle = "Classic race loaded with every trick & power-up: Magic items, Arrows, Blockades, Joint Tokens & Chaos!",
+        subtitle = "Classic race loaded with Magic items, Arrows & Chaos events!",
         isMainMode = true
     ),
 
@@ -155,10 +150,11 @@ enum class GameModeId(
         val extraModes: List<GameModeId> = entries.filter { !it.isMainMode }
 
         /**
-         * Migrates legacy saved mode IDs (v1/v2.0) to v2.1 modes + optional implied format:
+         * Migrates legacy saved mode IDs to current modes + optional implied format:
          * - POWER_UP -> MAGIC
          * - ONE_TOKEN_RACE -> QUICK
          * - TEAMS / TEAMS_2V2 -> CLASSIC with MatchFormat.TEAMS_2V2
+         * - MASTER / BLOCKADES -> CLASSIC
          * - TIMED, CHAOS, ELIMINATION keep their IDs
          */
         fun fromLegacyName(raw: String?): Pair<GameModeId, MatchFormat?> {
@@ -168,7 +164,7 @@ enum class GameModeId(
                 "POWER_UP" -> MAGIC to null
                 "ONE_TOKEN_RACE" -> QUICK to null
                 "TEAMS", "TEAMS_2V2" -> CLASSIC to MatchFormat.TEAMS_2V2
-                "MASTER" -> CLASSIC to null
+                "MASTER", "BLOCKADES" -> CLASSIC to null
                 else -> CLASSIC to null
             }
         }
@@ -310,20 +306,15 @@ data class PlayerSetup(
  * 56     -> Reached the center home triangle (finished, 57 steps from base / 56 from start)
  *
  * outerWrap51:
- * Used only in Master mode when a token circles past progress 50 onto the 52nd outer
+ * Used when a token circles past progress 50 onto the 52nd outer
  * track square ((start + 51) % 52) before wrapping back to progress 0.
- *
- * jointPartnerId:
- * Used only in Master mode when two tokens of the same color merge into a Joint Token
- * that moves as one unit using a single die value.
  */
 data class Token(
     val id: Int,
     val color: PlayerColor,
     val progress: Int = BASE_PROGRESS,
     val outerWrap51: Boolean = false,
-    val shieldTurnsRemaining: Int = 0,
-    val jointPartnerId: Int? = null
+    val shieldTurnsRemaining: Int = 0
 ) {
     val isInBase: Boolean get() = progress == BASE_PROGRESS && !outerWrap51
     val isHome: Boolean get() = progress == HOME_PROGRESS && !outerWrap51
@@ -331,7 +322,6 @@ data class Token(
     val isInHomeColumn: Boolean
         get() = !outerWrap51 && progress in (MAX_MAIN_TRACK_PROGRESS + 1)..(HOME_PROGRESS - 1)
     val isShielded: Boolean get() = shieldTurnsRemaining > 0
-    val isJoint: Boolean get() = jointPartnerId != null && !isInBase && !isHome
 
     fun outerTrackOffset(): Int? = when {
         outerWrap51 -> 51
@@ -426,8 +416,6 @@ data class LegalMove(
     val dieValueUsed: Int = stepPath.size,
     val dieSlotId: Int = -1,
     val tokenIds: List<Int> = listOf(tokenId),
-    val isJointMove: Boolean = false,
-    val formsBlockade: Boolean = false,
     val rocketBoostSteps: Int = 0
 ) {
     fun includesToken(id: Int): Boolean = id == tokenId || id in tokenIds
@@ -594,7 +582,6 @@ data class GameState(
     /**
      * Resolves the legal move for [tokenRef], preferring the currently selected die slot
      * and gracefully falling back to another remaining die if only that die can move [tokenRef].
-     * Also matches either token ID of a Master Joint Token.
      */
     fun resolveMoveForToken(tokenRef: TokenRef): LegalMove? {
         val slot = effectiveSelectedDieSlot()

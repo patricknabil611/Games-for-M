@@ -653,45 +653,16 @@ class LudoEngine(
         val activeSafeIndices = state.activeSafeTrackIndices()
         val partnerColor = if (ruleSet.teamsMode) movingColor.opposite() else null
         val canEnterHomeColumn = !ruleSet.requiresCaptureBeforeHomeColumn || player.hasCapturedOpponent
-        val opponentBlockades = if (ruleSet.blockadesEnabled) {
-            computeOpponentBlockadeTracks(state, movingColor, partnerColor, activeSafeIndices)
-        } else {
-            emptySet()
-        }
 
-        val handledTokenIds = mutableSetOf<Int>()
         val result = mutableListOf<LegalMove>()
 
         for (token in player.tokens) {
-            if (token.isHome || token.id in handledTokenIds) continue
-
-            // In Master mode, a Joint Token (2 paired tokens) moves as ONE unit using ONE die value
-            val jointPartner = if (ruleSet.jointTokensEnabled && token.jointPartnerId != null) {
-                player.tokens.firstOrNull {
-                    it.id == token.jointPartnerId &&
-                        !it.isInBase && !it.isHome &&
-                        it.progress == token.progress &&
-                        it.outerWrap51 == token.outerWrap51
-                }
-            } else {
-                null
-            }
-
-            val isJointMove = jointPartner != null
-            val movingIds = if (jointPartner != null) {
-                listOf(token.id, jointPartner.id).sorted()
-            } else {
-                listOf(token.id)
-            }
-            handledTokenIds += movingIds
-            val primaryTokenId = movingIds.firstOrNull() ?: token.id
+            if (token.isHome) continue
+            val movingIds = listOf(token.id)
 
             if (token.isInBase) {
                 val canLeave = diceValue in ruleSet.entryRolls || allowBaseEntryOverride
                 if (!canLeave) continue
-
-                val startTrack = movingColor.startTrackIndex
-                if (ruleSet.blockadesEnabled && startTrack in opponentBlockades) continue
 
                 val landing = evaluateLanding(
                     state = state,
@@ -699,17 +670,13 @@ class LudoEngine(
                     partnerColor = partnerColor,
                     destProgress = 0,
                     destOuterWrap51 = false,
-                    isJointMove = false,
                     tokenIsShielded = token.isShielded,
-                    activeSafeIndices = activeSafeIndices,
-                    opponentBlockades = opponentBlockades,
-                    movingTokenIds = movingIds
+                    activeSafeIndices = activeSafeIndices
                 ) ?: continue
 
                 result += LegalMove(
-                    tokenId = primaryTokenId,
+                    tokenId = token.id,
                     tokenIds = movingIds,
-                    isJointMove = false,
                     color = movingColor,
                     fromProgress = Token.BASE_PROGRESS,
                     fromOuterWrap51 = false,
@@ -727,17 +694,14 @@ class LudoEngine(
                     collectedTileId = landing.collectedTile?.id,
                     triggeredBomb = landing.triggeredBomb,
                     dieValueUsed = diceValue,
-                    dieSlotId = dieSlotId,
-                    formsBlockade = landing.formsBlockade
+                    dieSlotId = dieSlotId
                 )
             } else {
                 val stepPath = buildStepPath(
                     fromProgress = token.progress,
                     fromOuterWrap51 = token.outerWrap51,
                     steps = diceValue,
-                    canEnterHomeColumn = canEnterHomeColumn,
-                    movingColor = movingColor,
-                    opponentBlockades = opponentBlockades
+                    canEnterHomeColumn = canEnterHomeColumn
                 ) ?: continue
 
                 val landed = stepPath.lastOrNull() ?: continue
@@ -747,17 +711,13 @@ class LudoEngine(
                     partnerColor = partnerColor,
                     destProgress = landed.progress,
                     destOuterWrap51 = landed.outerWrap51,
-                    isJointMove = isJointMove,
                     tokenIsShielded = token.isShielded,
-                    activeSafeIndices = activeSafeIndices,
-                    opponentBlockades = opponentBlockades,
-                    movingTokenIds = movingIds
+                    activeSafeIndices = activeSafeIndices
                 ) ?: continue
 
                 result += LegalMove(
-                    tokenId = primaryTokenId,
+                    tokenId = token.id,
                     tokenIds = movingIds,
-                    isJointMove = isJointMove,
                     color = movingColor,
                     fromProgress = token.progress,
                     fromOuterWrap51 = token.outerWrap51,
@@ -775,8 +735,7 @@ class LudoEngine(
                     collectedTileId = landing.collectedTile?.id,
                     triggeredBomb = landing.triggeredBomb,
                     dieValueUsed = diceValue,
-                    dieSlotId = dieSlotId,
-                    formsBlockade = landing.formsBlockade
+                    dieSlotId = dieSlotId
                 )
             }
         }
@@ -793,15 +752,11 @@ class LudoEngine(
         val arrowFrom: Int? = null,
         val arrowTo: Int? = null,
         val collectedTile: PowerUpTile? = null,
-        val triggeredBomb: BombTrap? = null,
-        val formsBlockade: Boolean = false
+        val triggeredBomb: BombTrap? = null
     )
 
     /**
-     * Evaluates arrow slides, Chaos portals, Master Joint Token landing restrictions,
-     * opponent captures, Blockades formation, Magic item pickups, and hidden bombs.
-     * Returns null if the landing is illegal (e.g., single token trying to land on an
-     * opponent Joint Token on a non-safe square, or landing on an opponent blockade).
+     * Evaluates arrow slides, Chaos portals, opponent captures, Magic item pickups, and hidden bombs.
      */
     private fun evaluateLanding(
         state: GameState,
@@ -809,11 +764,8 @@ class LudoEngine(
         partnerColor: PlayerColor?,
         destProgress: Int,
         destOuterWrap51: Boolean,
-        isJointMove: Boolean,
         tokenIsShielded: Boolean,
-        activeSafeIndices: Set<Int>,
-        opponentBlockades: Set<Int>,
-        movingTokenIds: List<Int>
+        activeSafeIndices: Set<Int>
     ): LandingEvaluation? {
         var finalProgress = destProgress
         var finalOuterWrap51 = destOuterWrap51
@@ -880,20 +832,7 @@ class LudoEngine(
         val finalOffset = if (finalOuterWrap51) 51 else finalProgress
         val finalTrackIndex = (movingColor.startTrackIndex + finalOffset) % Token.TRACK_LENGTH
 
-        // Cannot land on an opponent blockade (after arrow/portal too)
-        if (ruleSet.blockadesEnabled && finalTrackIndex in opponentBlockades) {
-            return null
-        }
-
         val isSafe = finalTrackIndex in activeSafeIndices
-
-        // Master Mode Joint Token landing restriction:
-        // On a non-safe square, a single token CANNOT land on or capture an opponent Joint Token.
-        if (ruleSet.jointTokensEnabled && !isSafe && !isJointMove) {
-            if (hasOpponentJointTokenAt(state, movingColor, partnerColor, finalTrackIndex)) {
-                return null
-            }
-        }
 
         // Check hidden opponent Bomb Trap (Magic mode)
         val bombAtDest = if (ruleSet.magicItemsEnabled) {
@@ -913,8 +852,7 @@ class LudoEngine(
                 state = state,
                 movingColor = movingColor,
                 partnerColor = partnerColor,
-                trackIndex = finalTrackIndex,
-                attackerIsJoint = isJointMove
+                trackIndex = finalTrackIndex
             )
         } else {
             emptyList()
@@ -927,16 +865,6 @@ class LudoEngine(
             null
         }
 
-        // Check if this move forms a blockade (Blockades mode only, non-safe square, >=1 other own token already there)
-        val formsBlockade = if (ruleSet.blockadesEnabled && !isSafe && !triggersBomb) {
-            val ownTokensAlreadyThere = state.playerByColor(movingColor)?.tokens?.count { t ->
-                t.id !in movingTokenIds && t.mainTrackIndex() == finalTrackIndex
-            } ?: 0
-            ownTokensAlreadyThere >= 1
-        } else {
-            false
-        }
-
         return LandingEvaluation(
             finalProgress = finalProgress,
             finalOuterWrap51 = finalOuterWrap51,
@@ -947,8 +875,7 @@ class LudoEngine(
             arrowFrom = arrowFrom,
             arrowTo = arrowTo,
             collectedTile = collectedTile,
-            triggeredBomb = if (triggersBomb) bombAtDest else null,
-            formsBlockade = formsBlockade
+            triggeredBomb = if (triggersBomb) bombAtDest else null
         )
     }
 
@@ -998,14 +925,12 @@ class LudoEngine(
                                 token.copy(
                                     progress = Token.BASE_PROGRESS,
                                     outerWrap51 = false,
-                                    shieldTurnsRemaining = 0,
-                                    jointPartnerId = null
+                                    shieldTurnsRemaining = 0
                                 )
                             } else {
                                 token.copy(
                                     progress = actualFinalProgress,
-                                    outerWrap51 = actualFinalOuterWrap,
-                                    jointPartnerId = if (actualReachesHome) null else token.jointPartnerId
+                                    outerWrap51 = actualFinalOuterWrap
                                 )
                             }
                         } else {
@@ -1026,14 +951,8 @@ class LudoEngine(
                         unlockedMasterHome = true
                     }
 
-                    val finalizedTokens = if (ruleSet.jointTokensEnabled) {
-                        reconcileMasterJointTokens(movedTokens)
-                    } else {
-                        movedTokens
-                    }
-
                     player.copy(
-                        tokens = finalizedTokens,
+                        tokens = movedTokens,
                         hasCapturedOpponent = player.hasCapturedOpponent || totalCaptured > 0,
                         score = (player.score + stepPoints + capturePoints + homePoints + bombPenalty).coerceAtLeast(0),
                         capturesMade = player.capturesMade + totalCaptured
@@ -1047,11 +966,8 @@ class LudoEngine(
                             token.copy(
                                 progress = Token.BASE_PROGRESS,
                                 outerWrap51 = false,
-                                shieldTurnsRemaining = 0,
-                                jointPartnerId = null
+                                shieldTurnsRemaining = 0
                             )
-                        } else if (token.jointPartnerId in victims) {
-                            token.copy(jointPartnerId = null)
                         } else {
                             token
                         }
@@ -1158,25 +1074,18 @@ class LudoEngine(
                                                 t.copy(
                                                     progress = Token.BASE_PROGRESS,
                                                     outerWrap51 = false,
-                                                    shieldTurnsRemaining = 0,
-                                                    jointPartnerId = null
+                                                    shieldTurnsRemaining = 0
                                                 )
                                             } else {
                                                 t.copy(
                                                     progress = rocketRes.finalProgress,
-                                                    outerWrap51 = rocketRes.finalOuterWrap51,
-                                                    jointPartnerId = if (rocketRes.reachedHome) null else t.jointPartnerId
+                                                    outerWrap51 = rocketRes.finalOuterWrap51
                                                 )
                                             }
                                         } else t
                                     }
-                                    val reconciledTokens = if (ruleSet.jointTokensEnabled) {
-                                        reconcileMasterJointTokens(boostedTokens)
-                                    } else {
-                                        boostedTokens
-                                    }
                                     p.copy(
-                                        tokens = reconciledTokens,
+                                        tokens = boostedTokens,
                                         hasCapturedOpponent = p.hasCapturedOpponent || rocketRes.captures.isNotEmpty(),
                                         capturesMade = p.capturesMade + rocketRes.captures.size
                                     )
@@ -1189,8 +1098,7 @@ class LudoEngine(
                                                 t.copy(
                                                     progress = Token.BASE_PROGRESS,
                                                     outerWrap51 = false,
-                                                    shieldTurnsRemaining = 0,
-                                                    jointPartnerId = null
+                                                    shieldTurnsRemaining = 0
                                                 )
                                             } else t
                                         }
@@ -1750,31 +1658,6 @@ class LudoEngine(
         return valid
     }
 
-    /**
-     * Returns all outer track indices currently forming a Blockade (2+ same-color tokens on
-     * a non-safe outer square) in Blockades mode, mapped to their owning [PlayerColor].
-     */
-    fun activeBlockades(state: GameState): Map<Int, PlayerColor> {
-        if (!ruleSet.blockadesEnabled) return emptyMap()
-        val safeSquares = state.activeSafeTrackIndices()
-        val result = mutableMapOf<Int, PlayerColor>()
-        for (player in state.players) {
-            if (player.isEliminated) continue
-            val counts = mutableMapOf<Int, Int>()
-            for (token in player.tokens) {
-                val track = token.mainTrackIndex() ?: continue
-                if (track in safeSquares) continue
-                counts[track] = (counts[track] ?: 0) + 1
-            }
-            for ((track, count) in counts) {
-                if (count >= 2) {
-                    result[track] = player.color
-                }
-            }
-        }
-        return result
-    }
-
     // -------------------------------------------------------------------------
     // Internal Helpers
     // -------------------------------------------------------------------------
@@ -1783,9 +1666,7 @@ class LudoEngine(
         fromProgress: Int,
         fromOuterWrap51: Boolean,
         steps: Int,
-        canEnterHomeColumn: Boolean,
-        movingColor: PlayerColor,
-        opponentBlockades: Set<Int>
+        canEnterHomeColumn: Boolean
     ): List<StepTarget>? {
         val path = ArrayList<StepTarget>(steps)
         var curProgress = fromProgress
@@ -1801,7 +1682,7 @@ class LudoEngine(
                     curProgress = Token.MAX_MAIN_TRACK_PROGRESS + 1
                     curWrap51 = false
                 } else {
-                    // Master mode locked home column: keep looping around the outer track
+                    // Locked home column: keep looping around the outer track
                     curWrap51 = true
                 }
             } else {
@@ -1811,15 +1692,6 @@ class LudoEngine(
                     return null
                 }
                 curProgress = next
-            }
-
-            // Blockades mode: opponent tokens CANNOT pass through OR land on a blockade!
-            if (ruleSet.blockadesEnabled && (curWrap51 || curProgress in 0..Token.MAX_MAIN_TRACK_PROGRESS)) {
-                val offset = if (curWrap51) 51 else curProgress
-                val trackIdx = (movingColor.startTrackIndex + offset) % Token.TRACK_LENGTH
-                if (trackIdx in opponentBlockades) {
-                    return null
-                }
             }
 
             path += StepTarget(curProgress, curWrap51)
@@ -1847,14 +1719,6 @@ class LudoEngine(
         var curProgress = token.progress
         var curWrap51 = token.outerWrap51
         var stepsMoved = 0
-        val opponentBlockades = if (ruleSet.blockadesEnabled) {
-            computeOpponentBlockadeTracks(state, token.color, partnerColor, activeSafeIndices)
-        } else {
-            emptySet()
-        }
-        var lastSafeProgress = curProgress
-        var lastSafeWrap51 = curWrap51
-        var lastSafeSteps = 0
 
         for (step in 1..boostSteps) {
             if (!curWrap51 && curProgress == Token.HOME_PROGRESS) {
@@ -1874,26 +1738,7 @@ class LudoEngine(
                 curProgress += 1
             }
             stepsMoved += 1
-
-            val landsInBlockade = if (ruleSet.blockadesEnabled &&
-                (curWrap51 || curProgress in 0..Token.MAX_MAIN_TRACK_PROGRESS)
-            ) {
-                val off = if (curWrap51) 51 else curProgress
-                val trackIdx = (token.color.startTrackIndex + off) % Token.TRACK_LENGTH
-                trackIdx in opponentBlockades
-            } else {
-                false
-            }
-            if (!landsInBlockade) {
-                lastSafeProgress = curProgress
-                lastSafeWrap51 = curWrap51
-                lastSafeSteps = stepsMoved
-            }
         }
-
-        curProgress = lastSafeProgress
-        curWrap51 = lastSafeWrap51
-        stepsMoved = lastSafeSteps
 
         val reachedHome = !curWrap51 && curProgress == Token.HOME_PROGRESS
         if (!curWrap51 && curProgress > Token.MAX_MAIN_TRACK_PROGRESS) {
@@ -1921,8 +1766,7 @@ class LudoEngine(
                 state = state,
                 movingColor = token.color,
                 partnerColor = partnerColor,
-                trackIndex = destTrack,
-                attackerIsJoint = token.isJoint
+                trackIndex = destTrack
             )
         } else {
             emptyList()
@@ -1938,51 +1782,11 @@ class LudoEngine(
         )
     }
 
-    private fun computeOpponentBlockadeTracks(
-        state: GameState,
-        movingColor: PlayerColor,
-        partnerColor: PlayerColor?,
-        activeSafeIndices: Set<Int>
-    ): Set<Int> {
-        val blockades = mutableSetOf<Int>()
-        for (other in state.players) {
-            if (other.isEliminated) continue
-            if (other.color == movingColor || other.color == partnerColor) continue
-            val counts = mutableMapOf<Int, Int>()
-            for (t in other.tokens) {
-                val track = t.mainTrackIndex() ?: continue
-                if (track in activeSafeIndices) continue
-                counts[track] = (counts[track] ?: 0) + 1
-            }
-            for ((track, count) in counts) {
-                if (count >= 2) blockades += track
-            }
-        }
-        return blockades
-    }
-
-    private fun hasOpponentJointTokenAt(
-        state: GameState,
-        movingColor: PlayerColor,
-        partnerColor: PlayerColor?,
-        trackIndex: Int
-    ): Boolean {
-        for (other in state.players) {
-            if (other.isEliminated) continue
-            if (other.color == movingColor || other.color == partnerColor) continue
-            if (other.tokens.any { it.isJoint && it.mainTrackIndex() == trackIndex }) {
-                return true
-            }
-        }
-        return false
-    }
-
     private fun findCapturableOpponents(
         state: GameState,
         movingColor: PlayerColor,
         partnerColor: PlayerColor?,
-        trackIndex: Int,
-        attackerIsJoint: Boolean
+        trackIndex: Int
     ): List<TokenRef> {
         val captures = mutableListOf<TokenRef>()
         for (other in state.players) {
@@ -1991,55 +1795,10 @@ class LudoEngine(
             for (t in other.tokens) {
                 if (t.mainTrackIndex() != trackIndex) continue
                 if (t.isShielded) continue
-                if (ruleSet.jointTokensEnabled && t.isJoint && !attackerIsJoint) continue
                 captures += TokenRef(other.color, t.id)
             }
         }
         return captures
-    }
-
-    /**
-     * Reconciles Master mode Joint Tokens for a single player:
-     * - Preserves valid pairs standing on the same non-base, non-home position.
-     * - Clears stale partner IDs if tokens separated or entered base/home.
-     * - Merges any two unpaired active tokens standing on the same non-base, non-home position.
-     */
-    internal fun reconcileMasterJointTokens(tokens: List<Token>): List<Token> {
-        val byId = tokens.associateBy { it.id }.toMutableMap()
-
-        // 1. Validate existing pairs
-        for (t in tokens) {
-            val partnerId = t.jointPartnerId ?: continue
-            val partner = byId[partnerId]
-            val valid = partner != null &&
-                partner.jointPartnerId == t.id &&
-                !t.isInBase && !t.isHome &&
-                !partner.isInBase && !partner.isHome &&
-                t.progress == partner.progress &&
-                t.outerWrap51 == partner.outerWrap51
-            if (!valid) {
-                byId[t.id] = t.copy(jointPartnerId = null)
-            }
-        }
-
-        // 2. Pair up any unpaired active tokens sharing the exact same board position
-        val unpairedActive = byId.values
-            .filter { !it.isInBase && !it.isHome && it.jointPartnerId == null }
-            .sortedBy { it.id }
-            .groupBy { it.progress to it.outerWrap51 }
-
-        for ((_, group) in unpairedActive) {
-            var idx = 0
-            while (idx + 1 < group.size) {
-                val a = group[idx]
-                val b = group[idx + 1]
-                byId[a.id] = a.copy(jointPartnerId = b.id)
-                byId[b.id] = b.copy(jointPartnerId = a.id)
-                idx += 2
-            }
-        }
-
-        return tokens.map { byId.getValue(it.id) }
     }
 
     private data class FinishEvalResult(
@@ -2396,18 +2155,11 @@ class LudoEngine(
                                 if (t.id == victim.id) {
                                     t.copy(
                                         progress = (t.progress - 3).coerceAtLeast(0),
-                                        outerWrap51 = false,
-                                        jointPartnerId = null
+                                        outerWrap51 = false
                                     )
                                 } else t
                             }
-                            p.copy(
-                                tokens = if (ruleSet.jointTokensEnabled) {
-                                    reconcileMasterJointTokens(pushedTokens)
-                                } else {
-                                    pushedTokens
-                                }
-                            )
+                            p.copy(tokens = pushedTokens)
                         } else p
                     }
                 } else state.players
@@ -2433,13 +2185,7 @@ class LudoEngine(
                                 t.copy(progress = t.progress + 1)
                             } else t
                         }
-                        p.copy(
-                            tokens = if (ruleSet.jointTokensEnabled) {
-                                reconcileMasterJointTokens(moved)
-                            } else {
-                                moved
-                            }
-                        )
+                        p.copy(tokens = moved)
                     }
                 }
                 val updated = state.copy(
@@ -2475,8 +2221,7 @@ class LudoEngine(
                         t.copy(
                             progress = Token.BASE_PROGRESS,
                             outerWrap51 = false,
-                            shieldTurnsRemaining = 0,
-                            jointPartnerId = null
+                            shieldTurnsRemaining = 0
                         )
                     }
                 )
@@ -2604,13 +2349,9 @@ class LudoEngine(
             move.capturedTokens.size == 1 ->
                 "$activeName captured $firstVictimName!"
             move.reachesHome ->
-                if (move.isJointMove) "$activeName brought a Joint Token Home!" else "$activeName brought a token Home!"
-            move.formsBlockade ->
-                "$activeName formed a Blockade!"
+                "$activeName brought a token Home!"
             move.leavesBase ->
                 "$activeName entered the track!"
-            move.isJointMove ->
-                "$activeName moved Joint Token ${move.dieValueUsed}"
             else ->
                 "$activeName moved ${move.dieValueUsed}"
         }

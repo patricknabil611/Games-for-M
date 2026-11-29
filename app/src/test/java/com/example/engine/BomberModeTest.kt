@@ -11,8 +11,8 @@ import kotlin.random.Random
 
 /**
  * Verifies the "Bomber" game mode:
- * Classic 4-token Ludo rules combined with every trick & power-up from every other mode
- * (Magic items, Arrow shortcuts, Blockades, Joint Tokens, and Chaos events every 3 rounds).
+ * Classic 4-token Ludo rules combined with Magic items, Arrow shortcuts, and Chaos events every 3 rounds
+ * (without token pairing or blockades).
  */
 class BomberModeTest {
 
@@ -41,11 +41,9 @@ class BomberModeTest {
         assertNull(rules.eliminationEveryNRounds)
         assertEquals(2, rules.diceCount)
 
-        // All tricks & power-ups from every other mode enabled simultaneously
+        // Tricks & power-ups enabled simultaneously
         assertTrue(rules.magicItemsEnabled)
         assertTrue(rules.arrowsEnabled)
-        assertTrue(rules.blockadesEnabled)
-        assertTrue(rules.jointTokensEnabled)
         assertEquals(3, rules.chaosEventsEveryNRounds)
 
         // 2v2 Teams also supported
@@ -53,8 +51,6 @@ class BomberModeTest {
         assertTrue(teamRules.teamsMode)
         assertTrue(teamRules.magicItemsEnabled)
         assertTrue(teamRules.arrowsEnabled)
-        assertTrue(teamRules.blockadesEnabled)
-        assertTrue(teamRules.jointTokensEnabled)
         assertEquals(3, teamRules.chaosEventsEveryNRounds)
     }
 
@@ -143,14 +139,14 @@ class BomberModeTest {
     }
 
     @Test
-    fun bomberFormsJointTokenAndBlockadeTogetherAndRocketMovesBothTokens() {
+    fun bomberKeepsSameSquareTokensIndependentAndRocketMovesOnlySelectedToken() {
         val rules = RuleSetRegistry.forMode(GameModeId.BOMBER, MatchFormat.ONE_VS_ONE)
         val engine = LudoEngine(rules, Random(123))
         val base = engine.createGame(twoPlayers(), GameModeId.BOMBER, MatchFormat.ONE_VS_ONE)
 
         // Place Red token 0 at progress 14 (non-safe, non-arrow) and Red token 1 at progress 12.
         // Place a Rocket tile at trackIndex 16.
-        // Place Yellow token 0 right behind Red's future blockade on trackIndex 14 (for Yellow, track 12 = progress 38).
+        // Place Yellow token 0 right behind trackIndex 14 (for Yellow, track 12 = progress 38).
         val custom = base.copy(
             powerUpState = PowerUpState(
                 tiles = listOf(PowerUpTile(id = 1, trackIndex = 16, type = PowerUpType.ROCKET)),
@@ -179,33 +175,27 @@ class BomberModeTest {
             }
         )
 
-        // Red rolls [2, 2]: first 2 merges token 1 onto token 0 at 14 -> forms Joint Token + Blockade!
+        // Red rolls [2, 2]: first 2 lands token 1 onto token 0 at 14 — they stay independent!
         val roll = engine.applyRoll(custom, listOf(2, 2))
-        val mergeMove = roll.state.legalMoves.first { it.color == PlayerColor.RED && it.tokenId == 1 }
-        val mergedOutcome = engine.applyMove(roll.state, mergeMove)
-        val redAfterMerge = mergedOutcome.state.playerByColor(PlayerColor.RED)!!
-        assertNotNull("Expected Red tokens 0 & 1 to form a Joint Token", redAfterMerge.tokens[0].jointPartnerId)
-        assertEquals(1, redAfterMerge.tokens[0].jointPartnerId)
-        assertEquals(0, redAfterMerge.tokens[1].jointPartnerId)
-        assertTrue(14 in engine.activeBlockades(mergedOutcome.state).keys)
+        val stackMove = roll.state.legalMoves.first { it.color == PlayerColor.RED && it.tokenId == 1 }
+        val stackedOutcome = engine.applyMove(roll.state, stackMove)
+        val redAfterStack = stackedOutcome.state.playerByColor(PlayerColor.RED)!!
+        assertEquals(14, redAfterStack.tokens[0].progress)
+        assertEquals(14, redAfterStack.tokens[1].progress)
 
-        // Second 2 moves the Joint Token from 14 -> 16 (Rocket tile!), blasting BOTH tokens forward together
-        val rocketMove = mergedOutcome.state.legalMoves.first {
-            it.color == PlayerColor.RED && it.includesToken(0)
-        }
-        val rocketOutcome = engine.applyMove(mergedOutcome.state, rocketMove)
+        // Both tokens 0 and 1 have separate single-token legal moves for the second 2
+        val movesFor0 = stackedOutcome.state.legalMoves.filter { it.tokenId == 0 }
+        val movesFor1 = stackedOutcome.state.legalMoves.filter { it.tokenId == 1 }
+        assertTrue(movesFor0.isNotEmpty())
+        assertTrue(movesFor1.isNotEmpty())
+        assertEquals(listOf(0), movesFor0.first().tokenIds)
+
+        // Moving token 0 onto the Rocket tile at 16 boosts ONLY token 0; token 1 stays on 14!
+        val rocketOutcome = engine.applyMove(stackedOutcome.state, movesFor0.first())
         assertEquals(PowerUpType.ROCKET, rocketOutcome.collectedPowerUp)
         val redAfterRocket = rocketOutcome.state.playerByColor(PlayerColor.RED)!!
-        assertEquals(
-            "Both tokens in Joint Token must land on the same square after Rocket boost",
-            redAfterRocket.tokens[0].progress,
-            redAfterRocket.tokens[1].progress
-        )
-        assertTrue(
-            "Rocket must boost Joint Token past 16",
-            redAfterRocket.tokens[0].progress > 16
-        )
-        assertEquals(1, redAfterRocket.tokens[0].jointPartnerId)
+        assertTrue("Rocket must boost token 0 past 16", redAfterRocket.tokens[0].progress > 16)
+        assertEquals("Token 1 must remain independent on 14", 14, redAfterRocket.tokens[1].progress)
     }
 
     @Test

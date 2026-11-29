@@ -230,24 +230,19 @@ object GameStateFirestoreMapper {
         )
     }
 
-    private fun tokenToMap(token: Token): Map<String, Any> {
-        val m = mutableMapOf<String, Any>(
-            "id" to token.id,
-            "progress" to token.progress,
-            "outerWrap51" to token.outerWrap51,
-            "shieldTurnsRemaining" to token.shieldTurnsRemaining
-        )
-        token.jointPartnerId?.let { m["jointPartnerId"] = it }
-        return m
-    }
+    private fun tokenToMap(token: Token): Map<String, Any> = mapOf(
+        "id" to token.id,
+        "progress" to token.progress,
+        "outerWrap51" to token.outerWrap51,
+        "shieldTurnsRemaining" to token.shieldTurnsRemaining
+    )
 
     private fun tokenFromMap(raw: Map<*, *>, fallbackId: Int, color: PlayerColor): Token = Token(
         id = (raw["id"] as? Number)?.toInt() ?: fallbackId,
         color = color,
         progress = (raw["progress"] as? Number)?.toInt() ?: Token.BASE_PROGRESS,
         outerWrap51 = (raw["outerWrap51"] as? Boolean) ?: false,
-        shieldTurnsRemaining = (raw["shieldTurnsRemaining"] as? Number)?.toInt() ?: 0,
-        jointPartnerId = (raw["jointPartnerId"] as? Number)?.toInt()
+        shieldTurnsRemaining = (raw["shieldTurnsRemaining"] as? Number)?.toInt() ?: 0
     )
 
     private fun chaosToMap(chaos: ChaosState): Map<String, Any> {

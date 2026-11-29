@@ -154,27 +154,6 @@ class DefaultModeBotHeuristic : ModeBotHeuristic {
         score += when (state.mode) {
             GameModeId.CLASSIC -> 0.0
 
-            GameModeId.BLOCKADES -> {
-                var bScore = 0.0
-                if (move.formsBlockade) {
-                    // Hard bots love forming blockades on strategic non-safe squares
-                    bScore += 92.0 * hardBoost
-                }
-                // Check if this move breaks an existing blockade (penalize unless capturing or finishing)
-                val player = state.playerByColor(move.color)
-                val fromTrack = if (move.fromOuterWrap51 || move.fromProgress in 0..Token.MAX_MAIN_TRACK_PROGRESS) {
-                    val off = if (move.fromOuterWrap51) 51 else move.fromProgress
-                    (move.color.startTrackIndex + off) % Token.TRACK_LENGTH
-                } else null
-                if (fromTrack != null && fromTrack !in state.activeSafeTrackIndices()) {
-                    val sameSquareCount = player?.tokens?.count { it.mainTrackIndex() == fromTrack } ?: 0
-                    if (sameSquareCount == 2 && !move.reachesHome && move.capturedTokens.isEmpty()) {
-                        bScore -= 48.0 * hardBoost
-                    }
-                }
-                bScore
-            }
-
             GameModeId.QUICK -> {
                 // First token home wins — prioritize advancing the leading token and finishing!
                 val leadBonus = if (move.fromProgress >= 0) move.fromProgress * 2.4 else 0.0
@@ -196,32 +175,6 @@ class DefaultModeBotHeuristic : ModeBotHeuristic {
                 if (move.triggeredBomb != null) bomberScore -= 240.0
                 if (move.arrowToTrackIndex != null) bomberScore += 115.0 * hardBoost
                 if (move.teleportedToTrackIndex != null) bomberScore += 24.0 * hardBoost
-                if (move.formsBlockade) bomberScore += 82.0 * hardBoost
-                val player = state.playerByColor(move.color)
-                val fromTrack = if (move.fromOuterWrap51 || move.fromProgress in 0..Token.MAX_MAIN_TRACK_PROGRESS) {
-                    val off = if (move.fromOuterWrap51) 51 else move.fromProgress
-                    (move.color.startTrackIndex + off) % Token.TRACK_LENGTH
-                } else null
-                if (fromTrack != null && fromTrack !in state.activeSafeTrackIndices()) {
-                    val sameSquareCount = player?.tokens?.count { it.mainTrackIndex() == fromTrack } ?: 0
-                    if (sameSquareCount == 2 && !move.reachesHome && move.capturedTokens.isEmpty() && !move.isJointMove) {
-                        bomberScore -= 38.0 * hardBoost
-                    }
-                }
-                if (!move.isJointMove && !move.reachesHome && !move.leavesBase && player != null) {
-                    val hasOwnUnpairedAtDest = player.tokens.any { t ->
-                        t.id != move.tokenId &&
-                            !t.isInBase && !t.isHome && !t.isJoint &&
-                            t.progress == move.toProgress &&
-                            t.outerWrap51 == move.toOuterWrap51
-                    }
-                    if (hasOwnUnpairedAtDest) {
-                        bomberScore += 65.0 * hardBoost
-                    }
-                }
-                if (move.isJointMove) {
-                    bomberScore += 42.0 * hardBoost
-                }
                 bomberScore
             }
 

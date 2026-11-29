@@ -119,8 +119,7 @@ object TurnManager {
                 it.color == move.color &&
                 it.toProgress == move.toProgress &&
                 it.toOuterWrap51 == move.toOuterWrap51 &&
-                it.dieValueUsed == move.dieValueUsed &&
-                it.isJointMove == move.isJointMove
+                it.dieValueUsed == move.dieValueUsed
         }
         if (!isLegal) {
             return TurnGuardResult.IllegalTokenMove(TokenRef(move.color, move.tokenId))
@@ -130,7 +129,7 @@ object TurnManager {
 
     /**
      * Validates a direct token tap ([tokenRef]) from a player (optionally scoped to [actingColor]
-     * in online or seat-locked play). Matches either token in a Master Joint Token.
+     * in online or seat-locked play).
      */
     fun validateTokenTap(
         state: GameState,

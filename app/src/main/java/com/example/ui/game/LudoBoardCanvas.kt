@@ -88,7 +88,6 @@ private data class RenderToken(
     val isAnimating: Boolean,
     val shieldTurnsRemaining: Int,
     val isShieldTarget: Boolean,
-    val isJoint: Boolean = false,
     val isActivePlayersToken: Boolean = false
 )
 
@@ -132,14 +131,6 @@ fun LudoBoardCanvas(
 
     val ruleSet = remember(gameState.mode, gameState.matchFormat) {
         RuleSetRegistry.forMode(gameState.mode, gameState.matchFormat)
-    }
-
-    val activeBlockades = remember(ruleSet, gameState.players, gameState.chaosState) {
-        if (ruleSet.blockadesEnabled) {
-            LudoEngine(ruleSet).activeBlockades(gameState)
-        } else {
-            emptyMap()
-        }
     }
 
     val activeBombTargetIndices = remember(
@@ -490,13 +481,6 @@ fun LudoBoardCanvas(
                 // 7. Center 3x3 home triangles + center circle with outlined crown
                 drawCenterHomeTriangles(cell, qt, theme, graphics.boardDepthEnabled, scratch)
 
-                // 8. Blockades wall emblem under stacked blockade tokens
-                if (activeBlockades.isNotEmpty()) {
-                    for ((trackIdx, ownerColor) in activeBlockades) {
-                        drawBlockadeWallEmblem(trackIdx, ownerColor, cell, qt, theme)
-                    }
-                }
-
                 // 9. Ghost landing marker while holding a move option chip
                 if (ghostDestination != null) {
                     drawGhostDestinationMarker(
@@ -638,27 +622,10 @@ private fun buildRenderTokensAndBadges(
         .map { TokenRef(it.color, it.tokenId) }
         .toSet()
 
-    val allTokens = gameState.players
+    val visibleTokens = gameState.players
         .filter { !it.isEliminated }
         .flatMap { it.tokens }
         .filter { TokenRef(it.color, it.id) !in flyingVictimRefs }
-
-    val hiddenJointPartners = mutableSetOf<TokenRef>()
-    for (token in allTokens) {
-        val partnerId = token.jointPartnerId ?: continue
-        if (!token.isJoint) continue
-        val ref = TokenRef(token.color, token.id)
-        val partnerRef = TokenRef(token.color, partnerId)
-        val animatingThis = uiState.isAnimatingMove && uiState.animatingToken == ref
-        val animatingPartner = uiState.isAnimatingMove && uiState.animatingToken == partnerRef
-        when {
-            animatingThis -> hiddenJointPartners += partnerRef
-            animatingPartner -> hiddenJointPartners += ref
-            token.id < partnerId -> hiddenJointPartners += partnerRef
-        }
-    }
-
-    val visibleTokens = allTokens.filter { TokenRef(it.color, it.id) !in hiddenJointPartners }
     val coordGroups = mutableMapOf<Pair<Int, Int>, MutableList<Token>>()
 
     for (token in visibleTokens) {
@@ -697,7 +664,6 @@ private fun buildRenderTokensAndBadges(
                 isAnimating = true,
                 shieldTurnsRemaining = token.shieldTurnsRemaining,
                 isShieldTarget = false,
-                isJoint = token.isJoint,
                 isActivePlayersToken = token.color == activeColor
             )
             continue
@@ -721,7 +687,6 @@ private fun buildRenderTokensAndBadges(
                 isAnimating = false,
                 shieldTurnsRemaining = token.shieldTurnsRemaining,
                 isShieldTarget = ref in shieldTargetSet,
-                isJoint = false,
                 isActivePlayersToken = token.color == activeColor && !token.isHome
             )
         }
@@ -749,7 +714,7 @@ private fun buildRenderTokensAndBadges(
                     ref = ref,
                     row = centerR,
                     col = centerC,
-                    radiusScale = if (token.isJoint) 1.05f else 1.0f,
+                    radiusScale = 1.0f,
                     isMovable = isMovable,
                     isSelected = isMovable && ref == selectedTokenRef,
                     isBaseExitMovable = false,
@@ -757,7 +722,6 @@ private fun buildRenderTokensAndBadges(
                     isAnimating = false,
                     shieldTurnsRemaining = token.shieldTurnsRemaining,
                     isShieldTarget = ref in shieldTargetSet,
-                    isJoint = token.isJoint,
                     isActivePlayersToken = token.color == activeColor
                 )
             } else {
@@ -775,7 +739,6 @@ private fun buildRenderTokensAndBadges(
                     isAnimating = false,
                     shieldTurnsRemaining = token.shieldTurnsRemaining,
                     isShieldTarget = ref in shieldTargetSet,
-                    isJoint = token.isJoint,
                     isActivePlayersToken = token.color == activeColor
                 )
             }
@@ -971,56 +934,6 @@ private fun DrawScope.drawArrowModeShortcuts(
             style = Stroke(width = cell * 0.045f, join = StrokeJoin.Round)
         )
     }
-}
-
-private fun DrawScope.drawBlockadeWallEmblem(
-    trackIndex: Int,
-    ownerColor: PlayerColor,
-    cell: Float,
-    boardQuarterTurns: Int,
-    theme: LudoTheme
-) {
-    val rawCoord = LudoBoardGeometry.OUTER_TRACK[trackIndex.mod(Token.TRACK_LENGTH)]
-    val coord = LudoBoardGeometry.toViewCell(rawCoord, boardQuarterTurns)
-    val topLeft = Offset(coord.col * cell, coord.row * cell)
-    val palette = theme.playerPalette(ownerColor)
-
-    drawRoundRect(
-        color = palette.primary.copy(alpha = 0.18f),
-        topLeft = Offset(topLeft.x + cell * 0.04f, topLeft.y + cell * 0.04f),
-        size = Size(cell * 0.92f, cell * 0.92f),
-        cornerRadius = CornerRadius(cell * 0.16f, cell * 0.16f)
-    )
-    drawRoundRect(
-        color = palette.dark.copy(alpha = 0.90f),
-        topLeft = Offset(topLeft.x + cell * 0.05f, topLeft.y + cell * 0.05f),
-        size = Size(cell * 0.90f, cell * 0.90f),
-        cornerRadius = CornerRadius(cell * 0.16f, cell * 0.16f),
-        style = Stroke(width = cell * 0.09f)
-    )
-
-    val wallW = cell * 0.60f
-    val wallH = cell * 0.22f
-    val wallLeft = topLeft.x + (cell - wallW) * 0.5f
-    val wallTop = topLeft.y + cell * 0.72f
-    drawRoundRect(
-        color = palette.dark,
-        topLeft = Offset(wallLeft, wallTop),
-        size = Size(wallW, wallH),
-        cornerRadius = CornerRadius(cell * 0.06f, cell * 0.06f)
-    )
-    drawLine(
-        color = Color.White.copy(alpha = 0.85f),
-        start = Offset(wallLeft + wallW * 0.33f, wallTop),
-        end = Offset(wallLeft + wallW * 0.33f, wallTop + wallH),
-        strokeWidth = (cell * 0.04f).coerceAtLeast(1.2f)
-    )
-    drawLine(
-        color = Color.White.copy(alpha = 0.85f),
-        start = Offset(wallLeft + wallW * 0.67f, wallTop),
-        end = Offset(wallLeft + wallW * 0.67f, wallTop + wallH),
-        strokeWidth = (cell * 0.04f).coerceAtLeast(1.2f)
-    )
 }
 
 private fun DrawScope.drawDirectionArrow(
@@ -1953,18 +1866,6 @@ private fun DrawScope.drawThemedToken(
         }
     }
 
-    // Master Joint Token twin rim
-    if (token.isJoint) {
-        val lowerCenter = Offset(center.x + radius * 0.18f, center.y + radius * 0.18f)
-        drawCircle(color = playerColor.copy(alpha = alphaFactor), radius = radius, center = lowerCenter)
-        drawCircle(
-            color = theme.tokenEdge.copy(alpha = alphaFactor),
-            radius = radius,
-            center = lowerCenter,
-            style = Stroke(width = 2.dp.toPx())
-        )
-    }
-
     // Main token disc: player color + 2.5dp theme.tokenEdge border + 50% white center dot (38% diameter)
     drawCircle(
         color = playerColor.copy(alpha = alphaFactor),
@@ -2029,30 +1930,6 @@ private fun DrawScope.drawThemedToken(
         arrowPath.lineTo(center.x + triW / 2f, arrowTipY - triH)
         arrowPath.close()
         drawPath(path = arrowPath, color = playerColor)
-    }
-
-    // Master Joint Token "2" badge
-    if (token.isJoint) {
-        val badgeCenter = Offset(center.x + radius * 0.72f, center.y - radius * 0.72f)
-        val badgeR = 7.dp.toPx()
-        drawCircle(color = theme.yellow.copy(alpha = alphaFactor), radius = badgeR, center = badgeCenter)
-        drawCircle(color = theme.tokenEdge.copy(alpha = alphaFactor), radius = badgeR, center = badgeCenter, style = Stroke(width = 1.5.dp.toPx()))
-        val measured = textMeasurer.measure(
-            text = "2",
-            style = TextStyle(
-                color = theme.contrastingTextOn(theme.yellow).copy(alpha = alphaFactor),
-                fontFamily = theme.font,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
-        )
-        drawText(
-            textLayoutResult = measured,
-            topLeft = Offset(
-                badgeCenter.x - measured.size.width / 2f,
-                badgeCenter.y - measured.size.height / 2f
-            )
-        )
     }
 
     // Magic Shield protective ring + turn counter

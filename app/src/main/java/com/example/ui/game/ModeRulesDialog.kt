@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -86,17 +85,6 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
                 "8 safe squares (4 Start squares + 4 Star squares) protect tokens from capture. Exact roll required to enter Home."
             )
         )
-        GameModeId.BLOCKADES -> ModeRulesSpec(
-            icon = Icons.Filled.Shield,
-            accent = accent,
-            tagline = "Pair up your tokens to build walls nobody can pass.",
-            bullets = listOf(
-                "All core two-dice, bonus single-die, three-6s, safe-square, and exact-finish rules apply.",
-                "Place 2 or more of your own tokens on the same non-safe square to form a Blockade wall.",
-                "Opponents cannot land on, capture, or pass through your Blockade until one of your tokens moves away.",
-                "Build strategic walls to stall rivals while bringing all 4 tokens home!"
-            )
-        )
         GameModeId.QUICK -> ModeRulesSpec(
             icon = Icons.Filled.Bolt,
             accent = accent,
@@ -134,12 +122,11 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
         GameModeId.BOMBER -> ModeRulesSpec(
             icon = Icons.Filled.LocalFireDepartment,
             accent = accent,
-            tagline = "Classic rules supercharged with every trick & power-up!",
+            tagline = "Classic rules supercharged with Magic items, Arrows & Chaos!",
             bullets = listOf(
                 "Classic base rules: bring all 4 tokens home to win with an unlocked home column, two-dice opening rolls, bonus single-die rolls, the three-6s rule, exact finish, and 8 safe squares.",
                 "Magic Power-Ups: grab Rockets (+1–8 boost), Double Dice (2× one die), Golden 6, Shields (2-turn protection), and hidden Bomb Traps spawning every 2 rounds.",
                 "Arrow Shortcuts: land exactly on any of the 4 glowing curved arrows on the outer track to shoot 6 squares ahead.",
-                "Blockades & Joint Tokens: stack 2 of your own tokens on a non-safe square to form an impassable Blockade wall and merge them into a twin Joint Token (\"2\" badge) that moves together on 1 die!",
                 "Chaos Events: every 3 full rounds, Moving Stars, Linked Portals, Dice Storm (2× dice), Earthquake, or Lucky Wind shake up the board!"
             )
         )
@@ -356,18 +343,6 @@ private fun ModeRulesIllustration(
                     drawCircle(color = theme.green, radius = w * 0.10f, center = Offset(w * 0.76f, h * 0.26f))
                     drawCircle(color = theme.yellow, radius = w * 0.10f, center = Offset(w * 0.76f, h * 0.74f))
                     drawCircle(color = theme.blue, radius = w * 0.10f, center = Offset(w * 0.24f, h * 0.74f))
-                }
-                GameModeId.BLOCKADES -> {
-                    drawRoundRect(
-                        color = accent,
-                        topLeft = Offset(w * 0.14f, h * 0.62f),
-                        size = Size(w * 0.72f, h * 0.20f),
-                        cornerRadius = CornerRadius(6f, 6f)
-                    )
-                    drawCircle(color = theme.red, radius = w * 0.16f, center = Offset(w * 0.36f, h * 0.42f))
-                    drawCircle(color = theme.tokenEdge, radius = w * 0.08f, center = Offset(w * 0.36f, h * 0.42f), style = Stroke(2.5f))
-                    drawCircle(color = theme.red, radius = w * 0.16f, center = Offset(w * 0.64f, h * 0.42f))
-                    drawCircle(color = theme.tokenEdge, radius = w * 0.08f, center = Offset(w * 0.64f, h * 0.42f), style = Stroke(2.5f))
                 }
                 GameModeId.QUICK -> {
                     val bolt = Path().apply {

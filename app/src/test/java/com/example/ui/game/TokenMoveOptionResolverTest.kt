@@ -168,10 +168,10 @@ class TokenMoveOptionResolverTest {
     }
 
     @Test
-    fun jointToken_resolvesAsSingleUnitOnEitherMemberTap() {
+    fun sameSquareTokens_resolveAsIndependentSingleTokenMoves() {
         val tokens = listOf(
-            Token(id = 0, color = PlayerColor.RED, progress = 10, jointPartnerId = 1),
-            Token(id = 1, color = PlayerColor.RED, progress = 10, jointPartnerId = 0),
+            Token(id = 0, color = PlayerColor.RED, progress = 10),
+            Token(id = 1, color = PlayerColor.RED, progress = 10),
             Token(id = 2, color = PlayerColor.RED, progress = Token.BASE_PROGRESS),
             Token(id = 3, color = PlayerColor.RED, progress = Token.BASE_PROGRESS)
         )
@@ -180,8 +180,7 @@ class TokenMoveOptionResolverTest {
         val optionsFor1 = TokenMoveOptionResolver.optionsForToken(state, TokenRef(PlayerColor.RED, 1))
         assertEquals(1, optionsFor0.size)
         assertEquals(1, optionsFor1.size)
-        assertTrue(optionsFor0.first().moves.first().isJointMove)
-        assertEquals(2, optionsFor0.first().moves.first().tokenIds.size)
-        assertEquals(optionsFor0.first().moves.first().tokenIds, optionsFor1.first().moves.first().tokenIds)
+        assertEquals(listOf(0), optionsFor0.first().moves.first().tokenIds)
+        assertEquals(listOf(1), optionsFor1.first().moves.first().tokenIds)
     }
 }
