@@ -4,6 +4,7 @@ import com.example.engine.BotDifficulty
 import com.example.engine.GameModeId
 import com.example.engine.GameState
 import com.example.engine.LegalMove
+import com.example.engine.LudoEngine
 import com.example.engine.LudoRuleSet
 import com.example.engine.PlayerColor
 import com.example.engine.PowerUpType
@@ -27,6 +28,12 @@ interface BotDecisionEngine {
         validTrackIndices: List<Int>,
         difficulty: BotDifficulty
     ): Int
+
+    fun chooseDoubleDiceTarget(
+        state: GameState,
+        engine: LudoEngine,
+        difficulty: BotDifficulty
+    ): Int? = null
 }
 
 /**
@@ -70,6 +77,7 @@ class DefaultMagicItemBotAdvisor(
         val pickup = move.collectedPowerUp ?: return 0.0
         val baseValue = when (pickup) {
             PowerUpType.ROCKET -> 88.0
+            PowerUpType.DOUBLE_DICE -> 86.0
             PowerUpType.GOLDEN_DICE -> 84.0
             PowerUpType.SHIELD -> 74.0
             PowerUpType.BOMB_TRAP -> 68.0

@@ -35,6 +35,7 @@ import com.example.audio.SoundManager
 import com.example.data.MatchHistoryRepository
 import com.example.data.SavedGameRepository
 import com.example.data.SettingsRepository
+import com.example.diagnostics.CrashLogManager
 import com.example.engine.GameModeId
 import com.example.engine.MatchFormat
 import com.example.engine.TurnTimerOption
@@ -44,6 +45,7 @@ import com.example.online.OnlineProfileAndLeaderboardRepository
 import com.example.online.OnlineRoomRepository
 import com.example.online.RoomStatus
 import com.example.online.isDeviceOnline
+import com.example.ui.components.CrashLogDialog
 import com.example.ui.game.GameViewModel
 import com.example.ui.online.LeaderboardViewModel
 import com.example.ui.online.OnlineAuthViewModel
@@ -129,11 +131,24 @@ class MainActivity : ComponentActivity() {
             val profileRepo = remember { OnlineProfileAndLeaderboardRepository(context) }
             val roomRepo = remember { OnlineRoomRepository(context) }
 
+            val crashLogger: (Throwable, String) -> Unit = remember(context) {
+                { throwable, source ->
+                    CrashLogManager.writeCrashLog(
+                        context = context,
+                        throwable = throwable,
+                        source = source
+                    )
+                }
+            }
+            var pendingCrashLog by remember {
+                mutableStateOf(CrashLogManager.readCrashLog(context))
+            }
+
             val settingsViewModel: SettingsViewModel = viewModel(
                 factory = SettingsViewModel.Factory(settingsRepository, initialThemeId)
             )
             val gameViewModel: GameViewModel = viewModel(
-                factory = GameViewModel.Factory(soundManager, hapticsManager, savedGameRepository)
+                factory = GameViewModel.Factory(soundManager, hapticsManager, savedGameRepository, crashLogger)
             )
             val authViewModel: OnlineAuthViewModel = viewModel(
                 factory = OnlineAuthViewModel.Factory(authManager, guestRepo, profileRepo)
@@ -150,6 +165,16 @@ class MainActivity : ComponentActivity() {
             var selectedTimer by remember { mutableStateOf(TurnTimerOption.FIFTEEN) }
 
             LudoForMTheme(themeId = settings.themeId) {
+                pendingCrashLog?.let { crashText ->
+                    CrashLogDialog(
+                        crashLogText = crashText,
+                        onDismissAndDelete = {
+                            CrashLogManager.deleteCrashLog(context)
+                            pendingCrashLog = null
+                        }
+                    )
+                }
+
                 LaunchedEffect(Unit) {
                     authViewModel.attemptAutoSignInOnce(activity)
                 }
@@ -538,7 +563,8 @@ class MainActivity : ComponentActivity() {
                                         profileRepo = profileRepo,
                                         soundManager = soundManager,
                                         hapticsManager = hapticsManager,
-                                        matchHistoryRepo = matchHistoryRepository
+                                        matchHistoryRepo = matchHistoryRepository,
+                                        crashLogger = crashLogger
                                     )
                                 )
                                 val wrapper by onlineGameVm.state.collectAsStateWithLifecycle()
@@ -602,6 +628,9 @@ class MainActivity : ComponentActivity() {
                                         onlineErrorMessage = wrapper.errorMessage,
                                         onRollDice = { onlineGameVm.onRollDiceTapped() },
                                         onSelectDieValue = { onlineGameVm.onSelectDieValue(it) },
+                                        onSelectDieSlot = { onlineGameVm.onSelectDieSlot(it) },
+                                        onApplyDoubleDice = { onlineGameVm.onApplyDoubleDice(it) },
+                                        onApplyDoubleDiceSlot = { onlineGameVm.onApplyDoubleDiceSlot(it) },
                                         onTokenTapped = { onlineGameVm.onTokenTapped(it) },
                                         onMoveSelected = { onlineGameVm.onMoveSelected(it) },
                                         onMoveSequenceSelected = { onlineGameVm.onMoveSequenceSelected(it) },
@@ -731,7 +760,13 @@ class MainActivity : ComponentActivity() {
                             onDiceRollResult = { rolled ->
                                 gameViewModel.onHumanDiceRollCompleted(rolled)
                             },
+                            onDoubleDiceRollResult = { dieA, dieB ->
+                                gameViewModel.onHumanDoubleDiceRollCompleted(dieA, dieB)
+                            },
                             onSelectDieValue = { dieVal -> gameViewModel.onSelectDieValue(dieVal) },
+                            onSelectDieSlot = { slotId -> gameViewModel.onSelectDieSlot(slotId) },
+                            onApplyDoubleDice = { dieVal -> gameViewModel.onApplyDoubleDice(dieVal) },
+                            onApplyDoubleDiceSlot = { slotId -> gameViewModel.onApplyDoubleDiceSlot(slotId) },
                             onTokenTapped = { tokenRef -> gameViewModel.onTokenTapped(tokenRef) },
                             onMoveSelected = { move -> gameViewModel.onMoveSelected(move) },
                             onMoveSequenceSelected = { seq -> gameViewModel.onMoveSequenceSelected(seq) },

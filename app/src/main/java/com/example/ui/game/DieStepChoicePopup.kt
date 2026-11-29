@@ -155,14 +155,15 @@ fun DieStepChoicePopup(
                     Spacer(Modifier.height(12.dp))
 
                     val remainingCounts = remainingDice.groupingBy { it }.eachCount().toMutableMap()
-                    val slotRemaining = rolledDice.map { value ->
+                    val slots = rolledDice.mapIndexed { idx, value ->
                         val left = remainingCounts[value] ?: 0
-                        if (left > 0) {
+                        val unspent = if (left > 0) {
                             remainingCounts[value] = left - 1
                             true
                         } else {
                             false
                         }
+                        com.example.engine.DieSlot(id = idx, value = value, used = !unspent)
                     }
                     var highlightedSelectedOnce = false
 
@@ -172,26 +173,28 @@ fun DieStepChoicePopup(
                             .padding(end = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        rolledDice.forEachIndexed { idx, steps ->
-                            val isRemaining = slotRemaining[idx]
-                            val isPlayable = isRemaining && steps in playableDiceValues
-                            val isSelected = isPlayable && selectedDieValue == steps && !highlightedSelectedOnce
-                            if (isSelected) highlightedSelectedOnce = true
+                        slots.forEach { slot ->
+                            androidx.compose.runtime.key(slot.id) {
+                                val isRemaining = !slot.used
+                                val isPlayable = isRemaining && slot.value in playableDiceValues
+                                val isSelected = isPlayable && selectedDieValue == slot.value && !highlightedSelectedOnce
+                                if (isSelected) highlightedSelectedOnce = true
 
-                            DieChoiceOptionCard(
-                                dieValue = steps,
-                                isRemaining = isRemaining,
-                                isPlayable = isPlayable,
-                                isSelected = isSelected,
-                                activeColor = activeColor,
-                                onClick = {
-                                    onSelectDieValue(steps)
-                                    onDismiss()
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("die_step_chip_${idx}_$steps")
-                            )
+                                DieChoiceOptionCard(
+                                    dieValue = slot.value,
+                                    isRemaining = isRemaining,
+                                    isPlayable = isPlayable,
+                                    isSelected = isSelected,
+                                    activeColor = activeColor,
+                                    onClick = {
+                                        onSelectDieValue(slot.value)
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("die_step_chip_${slot.id}_${slot.value}")
+                                )
+                            }
                         }
                     }
                 }

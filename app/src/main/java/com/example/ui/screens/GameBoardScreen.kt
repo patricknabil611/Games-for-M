@@ -75,6 +75,7 @@ import com.example.R
 import com.example.engine.GameModeId
 import com.example.engine.GameState
 import com.example.engine.LegalMove
+import com.example.engine.NextRollType
 import com.example.engine.PlayerColor
 import com.example.engine.PowerUpType
 import com.example.engine.RuleSetRegistry
@@ -96,9 +97,11 @@ import com.example.ui.game.PowerUpTargetingState
 import com.example.ui.game.TokenMoveOption
 import com.example.ui.game.TokenMoveOptionBubble
 import com.example.ui.game.TokenMoveOptionResolver
+import com.example.ui.game.CurrentPlayerTurnBadge
 import com.example.ui.game.TopEventToastBar
 import com.example.ui.game.TopToastMessage
 import com.example.ui.game.TopToastTone
+import com.example.ui.game.TurnTransitionOverlay
 import com.example.ui.theme.LocalLudoTheme
 import com.example.ui.theme.ludoShadow
 import kotlinx.coroutines.delay
@@ -135,7 +138,11 @@ fun GameBoardScreen(
     onRollDice: () -> Unit,
     onDiceRollStarted: (() -> Unit)? = null,
     onDiceRollResult: ((Int) -> Unit)? = null,
+    onDoubleDiceRollResult: ((Int, Int) -> Unit)? = null,
     onSelectDieValue: (Int) -> Unit = {},
+    onSelectDieSlot: ((Int) -> Unit)? = null,
+    onApplyDoubleDice: (Int) -> Unit = {},
+    onApplyDoubleDiceSlot: ((Int) -> Unit)? = null,
     onTokenTapped: (TokenRef) -> Unit,
     onMoveSelected: ((LegalMove) -> Unit)? = null,
     onMoveSequenceSelected: ((List<LegalMove>) -> Unit)? = null,
@@ -175,6 +182,7 @@ fun GameBoardScreen(
     val canHumanRoll = !uiState.isPaused &&
         !showPowerUpGuide &&
         uiState.allTokensHomeCelebration == null &&
+        uiState.turnTransitionOverlay == null &&
         !onlineLoading &&
         !uiState.isDiceRolling &&
         !uiState.isAnimatingMove &&
@@ -240,23 +248,70 @@ fun GameBoardScreen(
 
     val executeMoveOption: (TokenMoveOption) -> Unit = { option ->
         dismissMoveBubble()
+        val firstMove = option.moves.firstOrNull()
         when {
             option.moves.size > 1 && onMoveSequenceSelected != null ->
                 onMoveSequenceSelected(option.moves)
-            option.moves.isNotEmpty() && onMoveSelected != null ->
-                onMoveSelected(option.moves.first())
-            option.moves.isNotEmpty() -> {
-                onSelectDieValue(option.moves.first().dieValueUsed)
-                onTokenTapped(TokenRef(option.color, option.moves.first().tokenId))
+            firstMove != null && onMoveSelected != null ->
+                onMoveSelected(firstMove)
+            firstMove != null -> {
+                if (firstMove.dieSlotId >= 0 && onSelectDieSlot != null) {
+                    onSelectDieSlot(firstMove.dieSlotId)
+                } else {
+                    onSelectDieValue(firstMove.dieValueUsed)
+                }
+                onTokenTapped(TokenRef(option.color, firstMove.tokenId))
             }
         }
     }
 
+    val canHumanInteract = !uiState.isPaused &&
+        !showPowerUpGuide &&
+        uiState.allTokensHomeCelebration == null &&
+        uiState.turnTransitionOverlay == null &&
+        !onlineLoading &&
+        !activePlayer.setup.isBot &&
+        isLocalPlayersTurn &&
+        !gameState.isMatchFinished
+
+    var userPickedDieExplicitly by remember(
+        gameState.activePlayerIndex,
+        gameState.rolledDice,
+        gameState.remainingDice,
+        gameState.dicePool
+    ) { mutableStateOf(false) }
+
+    val handleSelectDieValue: (Int) -> Unit = { dieVal ->
+        userPickedDieExplicitly = true
+        dismissMoveBubble()
+        onSelectDieValue(dieVal)
+    }
+
+    val handleSelectDieSlot: (Int) -> Unit = { slotId ->
+        userPickedDieExplicitly = true
+        dismissMoveBubble()
+        if (onSelectDieSlot != null) {
+            onSelectDieSlot(slotId)
+        } else {
+            val slotVal = gameState.unspentDiceSlots().firstOrNull { it.id == slotId }?.value
+            if (slotVal != null) onSelectDieValue(slotVal)
+        }
+    }
+
     val handleTokenTapWithAnchor: (TokenRef, Offset) -> Unit = { tappedRef, anchorPx ->
-        val options = TokenMoveOptionResolver.optionsForToken(gameState, tappedRef)
+        val options = runCatching {
+            TokenMoveOptionResolver.optionsForToken(gameState, tappedRef)
+        }.getOrDefault(emptyList())
+        val chosenSlot = gameState.effectiveSelectedDieSlot()
+        val chosenOption = if (userPickedDieExplicitly && chosenSlot != null) {
+            options.firstOrNull { !it.isCombined && it.moves.firstOrNull()?.dieSlotId == chosenSlot.id }
+                ?: options.firstOrNull { !it.isCombined && it.totalSteps == chosenSlot.value }
+        } else null
+
         when {
             options.isEmpty() -> dismissMoveBubble()
-            options.size == 1 -> executeMoveOption(options.first())
+            chosenOption != null -> executeMoveOption(chosenOption)
+            options.size == 1 -> options.firstOrNull()?.let(executeMoveOption)
             else -> {
                 selectedBubbleToken = tappedRef
                 selectedBubbleOptions = options
@@ -310,9 +365,14 @@ fun GameBoardScreen(
     val bottomHintText = remember(
         gameState.phase,
         gameState.activePlayerIndex,
+        gameState.lastEventMessage,
         gameState.legalMoves,
+        gameState.dicePool,
+        gameState.remainingDice,
+        gameState.nextRollType,
         gameState.isMatchFinished,
         activePlayer.goldenDiceCharges,
+        activePlayer.doubleDiceActive,
         isLocalPlayersTurn,
         uiState.isDiceRolling,
         uiState.powerUpTargeting,
@@ -320,6 +380,11 @@ fun GameBoardScreen(
     ) {
         when {
             gameState.isMatchFinished -> "Match complete!"
+            uiState.isDiceRolling -> "Rolling…"
+            gameState.phase == TurnPhase.TURN_CANCELLED_TRIPLE_SIX ->
+                gameState.lastEventMessage.ifBlank { "3 sixes – turn lost!" }
+            gameState.phase == TurnPhase.NO_LEGAL_MOVES ->
+                gameState.lastEventMessage.ifBlank { "No legal moves — turn ended" }
             uiState.powerUpTargeting is PowerUpTargetingState.BombPlacement ||
                 gameState.phase == TurnPhase.AWAITING_BOMB_PLACEMENT ->
                 "Tap a glowing square to place Bomb"
@@ -329,22 +394,25 @@ fun GameBoardScreen(
                 "${activePlayer.nickname} is playing…"
             isOnlineMode && !isLocalPlayersTurn ->
                 "Waiting for ${activePlayer.nickname}"
-            uiState.isDiceRolling ->
-                "Rolling…"
             gameState.phase == TurnPhase.AWAITING_ROLL -> {
-                if (activePlayer.goldenDiceCharges > 0) "Golden Dice ready · Tap for 6"
-                else "Tap the die to roll"
+                when {
+                    activePlayer.goldenDiceCharges > 0 -> "Golden Dice ready · Tap for a 6"
+                    gameState.nextRollType == NextRollType.BONUS_SINGLE -> "Bonus roll! Tap the die"
+                    else -> "Tap the dice to roll"
+                }
             }
             gameState.phase == TurnPhase.AWAITING_MOVE -> {
                 val captureMove = gameState.legalMoves.firstOrNull { it.capturedTokens.isNotEmpty() }
-                if (captureMove != null) {
-                    val victimColor = captureMove.capturedTokens.first().color
-                    val victimName = gameState.playerByColor(victimColor)?.nickname ?: victimColor.displayName
-                    "Play ${captureMove.dieValueUsed} to capture $victimName"
-                } else if (selectedBubbleToken != null) {
-                    "Pick a number to move"
-                } else {
-                    "Tap a token to move"
+                val victimColor = captureMove?.capturedTokens?.firstOrNull()?.color
+                when {
+                    activePlayer.doubleDiceActive -> "Double Dice ready · Tap 2× on a die"
+                    captureMove != null && victimColor != null -> {
+                        val victimName = gameState.playerByColor(victimColor)?.nickname ?: victimColor.displayName
+                        "Play ${captureMove.dieValueUsed} to capture $victimName"
+                    }
+                    selectedBubbleToken != null -> "Pick a number to move"
+                    gameState.unspentDiceSlots().size > 1 -> "Tap a die, then tap a token"
+                    else -> "Tap a token to move"
                 }
             }
             else -> "${activePlayer.nickname}'s turn"
@@ -404,6 +472,16 @@ fun GameBoardScreen(
                 onlineErrorMessage = onlineErrorMessage,
                 modifier = Modifier.widthIn(max = 720.dp)
             )
+
+            if (!gameState.isMatchFinished) {
+                Spacer(Modifier.height(6.dp))
+                CurrentPlayerTurnBadge(
+                    playerName = activePlayer.nickname,
+                    playerColor = activePlayer.color,
+                    rolledDice = gameState.rolledDice,
+                    isRolling = uiState.isDiceRolling
+                )
+            }
 
             // Main play stage: Player Cards + Square Board + Gliding Die/Tray Dock
             BoxWithConstraints(
@@ -806,12 +884,18 @@ fun GameBoardScreen(
                             uiState = uiState,
                             gameState = gameState,
                             canRoll = canHumanRoll,
+                            canInteract = canHumanInteract,
                             isOnlineMode = isOnlineMode,
                             trayOnLeft = trayOnLeft,
                             dieSize = dieSize,
                             onRollDice = onRollDice,
                             onDiceRollStarted = onDiceRollStarted,
                             onDiceRollResult = onDiceRollResult,
+                            onDoubleDiceRollResult = onDoubleDiceRollResult,
+                            onSelectDieValue = handleSelectDieValue,
+                            onSelectDieSlot = handleSelectDieSlot,
+                            onApplyDoubleDice = onApplyDoubleDice,
+                            onApplyDoubleDiceSlot = onApplyDoubleDiceSlot,
                             modifier = Modifier
                                 .offset {
                                     IntOffset(
@@ -847,6 +931,21 @@ fun GameBoardScreen(
                 )
             }
         }
+
+        TurnTransitionOverlay(
+            banner = if (!uiState.isPaused &&
+                !onlineLoading &&
+                !showPowerUpGuide &&
+                uiState.allTokensHomeCelebration == null
+            ) {
+                uiState.turnTransitionOverlay
+            } else {
+                null
+            },
+            modifier = Modifier
+                .align(Alignment.Center)
+                .zIndex(8f)
+        )
 
         if (uiState.isPaused) {
             PauseMenuDialog(

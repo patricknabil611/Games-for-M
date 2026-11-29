@@ -31,18 +31,23 @@ import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeMute
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,8 +72,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AppSettings
+import com.example.diagnostics.DebugRollOverride
 import com.example.ui.components.CartoonButton
 import com.example.ui.components.CartoonCard
 import com.example.ui.components.CartoonIconButton
@@ -92,6 +100,7 @@ fun SettingsScreen(
     onBackClick: () -> Unit
 ) {
     val theme = LocalLudoTheme.current
+    var showChangelogDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -213,15 +222,430 @@ fun SettingsScreen(
                 }
             }
 
+            // About & Release Notes Card
+            CartoonCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        val accent = theme.accessibleAccentOn(theme.green, theme.surface)
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Info,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "About Ludo for M",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = theme.surfaceText
+                            )
+                            Text(
+                                text = "Version ${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = theme.surfaceMutedText,
+                                modifier = Modifier.testTag("settings_version_badge")
+                            )
+                        }
+                    }
+
+                    CartoonButton(
+                        text = "What's New",
+                        onClick = { showChangelogDialog = true },
+                        tag = "settings_changelog_button",
+                        icon = Icons.Filled.Info,
+                        containerColor = theme.surfaceVariant,
+                        contentColor = theme.surfaceText,
+                        minHeight = 48.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (BuildConfig.DEBUG) {
+                DebugForceRollCard()
+            }
+
             Spacer(Modifier.height(4.dp))
 
             Text(
-                text = "Ludo for M • Pass & Play, Bots & Online",
+                text = "Ludo for M v${BuildConfig.VERSION_NAME} • Pass & Play, Bots & Online",
                 style = MaterialTheme.typography.labelMedium,
                 color = theme.mutedText,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
             Spacer(Modifier.height(4.dp))
+        }
+
+        if (showChangelogDialog) {
+            ChangelogDialog(
+                onDismiss = { showChangelogDialog = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DebugForceRollCard() {
+    val theme = LocalLudoTheme.current
+    val blueOnSurface = theme.accessibleAccentOn(theme.blue, theme.surface)
+    val queuedDice by DebugRollOverride.queuedDiceFlow.collectAsStateWithLifecycle()
+    var inputText by remember { mutableStateOf("") }
+    var statusText by remember { mutableStateOf<String?>(null) }
+
+    CartoonCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_debug_force_roll_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.BugReport,
+                    contentDescription = null,
+                    tint = theme.red,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Debug: force next roll",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = theme.surfaceText,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "Type dice values (e.g. 6,6,5) to reproduce any roll sequence.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.surfaceMutedText
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = {
+                    inputText = it
+                    statusText = null
+                },
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = "6,6,5",
+                        color = theme.surfaceMutedText
+                    )
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = blueOnSurface,
+                    unfocusedBorderColor = theme.chipLine,
+                    focusedTextColor = theme.surfaceText,
+                    unfocusedTextColor = theme.surfaceText,
+                    cursorColor = blueOnSurface
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("debug_force_roll_input")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CartoonButton(
+                    text = "Set Roll",
+                    onClick = {
+                        val applied = DebugRollOverride.setFromText(inputText)
+                        statusText = if (applied.isEmpty()) {
+                            "Enter numbers from 1 to 6 separated by commas."
+                        } else {
+                            "Queued: ${applied.joinToString(", ")}"
+                        }
+                    },
+                    tag = "debug_force_roll_apply",
+                    containerColor = theme.blue,
+                    contentColor = theme.onPrimaryAction,
+                    minHeight = 48.dp,
+                    modifier = Modifier.weight(1f)
+                )
+                CartoonButton(
+                    text = "Clear",
+                    onClick = {
+                        DebugRollOverride.clear()
+                        inputText = ""
+                        statusText = "Cleared"
+                    },
+                    tag = "debug_force_roll_clear",
+                    containerColor = theme.surfaceVariant,
+                    contentColor = theme.surfaceText,
+                    minHeight = 48.dp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            val summaryLine = when {
+                queuedDice.isNotEmpty() -> "Active queue: [${queuedDice.joinToString(", ")}]"
+                statusText != null -> statusText
+                else -> "No forced dice queued."
+            }
+            if (summaryLine != null) {
+                Text(
+                    text = summaryLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (queuedDice.isNotEmpty()) blueOnSurface else theme.surfaceMutedText,
+                    fontWeight = if (queuedDice.isNotEmpty()) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.testTag("debug_force_roll_status")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChangelogDialog(
+    onDismiss: () -> Unit
+) {
+    val theme = LocalLudoTheme.current
+    val blueOnSurface = theme.accessibleAccentOn(theme.blue, theme.surface)
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = theme.surface,
+            border = BorderStroke(1.5.dp, theme.chipLine),
+            modifier = Modifier
+                .fillMaxWidth()
+                .ludoShadow(theme.cardShadow, 24.dp)
+                .testTag("changelog_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Release Notes",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = theme.surfaceText,
+                    fontWeight = FontWeight.ExtraBold
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v28.05.92.12",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = blueOnSurface,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "• Clear Turn Transition Overlay & 2-Second Delay: Added a centered turn-transition card displaying the current player's name, crisp rolled dice faces, turn-end reason (No 6!, No legal moves!, 3 sixes, or Turn complete), next player badge, and a smooth 2-second progress bar before switching turns.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Always-Visible Active Player Turn Badge: Added a live header chip above the board showing whose turn it is and their rolled dice values across both local and online matches, with the turn timer paused cleanly during every 2-second transition.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v28.05.92.11",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = blueOnSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "• Robust Turn-Management State Machine & Watchdog: Centralized turn lifecycle state machine automatically detects and recovers from any stuck roll, move, reveal, or invalid phase so matches can never freeze.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Deterministic Turn Timer & Clean Reset Logic: Timer atomically resets on every player handoff, bonus die, and phase transition, pauses cleanly during animations/reveals, resists online device clock skew, and adds 3-tier online timeout failover.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v28.05.92.10",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = blueOnSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "• Fixed Mid-Game Freeze & Stuck Timer in 1v1: Eliminated the roll/auto-move animation race that could lock the board on 'Rolling…' while the turn timer kept running, and prevented timeout retries from stalling.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Clear 2.5s Roll Reveal & Turn-End Messages: Landed dice stay visible for ~2.5 seconds whenever you roll no 6, have no legal moves, or hit 3 sixes, with clear 'No 6! Next: …' and 'No legal moves! Next: …' banners.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Smoother Turn Pacing & Tap Safety: Auto-moves and bot turns wait until the dice finish landing so every roll is easy to read, plus added crash guards for Magic/Chaos token move bubbles.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v28.05.92.9",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = blueOnSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "• Exact Two-Dice & Bonus Roll Flow: Opening roll rolls both dice together. Any 6 (6+x or 6+6) grants one single bonus die before moving; rolling a 3rd six discards the turn cleanly.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Fixed [6, 6, 5] & Duplicate-Die Move Crash: Every die in the pool now has a unique slot ID and full 1–4 die combination support.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Saved-State Repair & Crash Recovery: Corrupted/legacy saved games are repaired automatically on load, and crashes are logged with a one-tap copy dialog.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v28.05.92.8",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = blueOnSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "• Two-Dice Turns: Every turn starts by rolling two dice at once across all modes. Tap which die to use first, then move separate tokens or the same token sequentially.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Bonus Single Die & 3-Sixes Counter: Rolling any 6 grants a bonus single-die roll. A 3-dot counter tracks sixes rolled this turn—on the 3rd six, that roll is forfeited while earlier moves stay on the board.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Double Dice Power-Up: In Magic mode, Double Dice doubles one chosen die value.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Step-by-Step Game Setup: Pick 2, 3, or 4 players first, then assign Human or Bot to each seat before starting (2v2 Team locks to 4 players automatically).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v28.05.92.7",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = blueOnSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "• Four Visual Themes: Arcade Light, Candy Pop, Night Arcade, and Royal Lounge with instant cross-fade switching.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Borderless Square Board & External Player Cards with countdown rings and gliding dice.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                    }
+                }
+
+                CartoonButton(
+                    text = "Close",
+                    onClick = onDismiss,
+                    tag = "changelog_close_button",
+                    minHeight = 48.dp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }

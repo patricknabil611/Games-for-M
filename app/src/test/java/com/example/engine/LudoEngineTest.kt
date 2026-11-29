@@ -43,50 +43,61 @@ class LudoEngineTest {
     }
 
     @Test
-    fun `rolling six stacks into tray and lets token leave base once stack ends`() {
+    fun `rolling six on opening two-dice roll grants bonus single die before moving and pools all dice`() {
         val state = engine.createGame(twoPlayerSetups(), GameModeId.CLASSIC, MatchFormat.ONE_VS_ONE)
-        val r1 = engine.applyDiceRoll(state, 6)
-        assertTrue(r1 is RollOutcome.RollAgainStacked)
-        assertEquals(listOf(6), r1.state.rolledDice)
-        assertEquals(1, r1.state.consecutiveSixes)
+        val r = engine.applyRoll(state, listOf(6, 3)) as RollOutcome.RollAgainStacked
+        assertEquals(listOf(6, 3), r.state.rolledDice)
+        assertEquals(1, r.state.consecutiveSixes)
+        assertEquals(NextRollType.BONUS_SINGLE, r.state.nextRollType)
+        assertEquals(TurnPhase.AWAITING_ROLL, r.state.phase)
 
-        val r2 = engine.applyDiceRoll(r1.state, 3) as RollOutcome.MultipleLegalMoves
-        assertEquals(listOf(6, 3), r2.state.rolledDice)
+        // Bonus single die = 2 -> all three dice [6, 3, 2] enter AWAITING_MOVE together!
+        val bonus = engine.applyRoll(r.state, listOf(2)) as RollOutcome.MultipleLegalMoves
+        assertEquals(listOf(6, 3, 2), bonus.state.remainingDice)
+        assertEquals(3, bonus.state.dicePool.size)
 
         // Spend 6 to leave base
-        val leaveMove = r2.moves.first { it.leavesBase && it.tokenId == 0 }
-        val afterLeave = engine.applyMove(r2.state, leaveMove)
+        val leaveMove = bonus.moves.first { it.leavesBase && it.tokenId == 0 }
+        val afterLeave = engine.applyMove(bonus.state, leaveMove)
         assertTrue(afterLeave.hasRemainingDiceMoves)
         assertEquals(0, afterLeave.state.playerByColor(PlayerColor.RED)!!.tokens[0].progress)
 
-        // Spend 3 to move token 0 forward 3 steps
-        val move3 = afterLeave.state.legalMoves.first()
+        // Spend 3 then 2 to move token 0 forward 5 steps -> turn passes to YELLOW with TWO_DICE
+        val move3 = afterLeave.state.legalMoves.first { it.dieValueUsed == 3 }
         val afterThree = engine.applyMove(afterLeave.state, move3)
-        assertFalse(afterThree.hasRemainingDiceMoves)
-        assertEquals(3, afterThree.state.playerByColor(PlayerColor.RED)!!.tokens[0].progress)
-        assertEquals(PlayerColor.YELLOW, afterThree.state.activePlayer.color)
+        assertTrue(afterThree.hasRemainingDiceMoves)
+        val move2 = afterThree.state.legalMoves.first { it.dieValueUsed == 2 }
+        val afterTwo = engine.applyMove(afterThree.state, move2)
+        assertFalse(afterTwo.hasRemainingDiceMoves)
+        assertEquals(5, afterTwo.state.playerByColor(PlayerColor.RED)!!.tokens[0].progress)
+        assertEquals(PlayerColor.YELLOW, afterTwo.state.activePlayer.color)
+        assertEquals(NextRollType.TWO_DICE, afterTwo.state.nextRollType)
+        assertEquals(0, afterTwo.state.consecutiveSixes)
     }
 
     @Test
-    fun `rolling three sixes in a row discards entire tray and passes turn`() {
+    fun `rolling three sixes in a turn discards all dice and passes turn with TWO_DICE`() {
         val state = engine.createGame(twoPlayerSetups(), GameModeId.CLASSIC, MatchFormat.ONE_VS_ONE)
 
-        val r1 = engine.applyDiceRoll(state, 6) as RollOutcome.RollAgainStacked
-        assertEquals(listOf(6), r1.state.rolledDice)
+        // First roll: 6 + 6 (two 6s counted) -> grants ONE bonus single die
+        val r1 = engine.applyRoll(state, listOf(6, 6)) as RollOutcome.RollAgainStacked
+        assertEquals(2, r1.state.consecutiveSixes)
+        assertEquals(NextRollType.BONUS_SINGLE, r1.state.nextRollType)
 
-        val r2 = engine.applyDiceRoll(r1.state, 6) as RollOutcome.RollAgainStacked
-        assertEquals(listOf(6, 6), r2.state.rolledDice)
-
-        val r3 = engine.applyDiceRoll(r2.state, 6)
+        // Bonus single die = 6 -> third 6! Turn lost immediately, all dice discarded!
+        val r3 = engine.applyRoll(r1.state, listOf(6))
         assertTrue(r3 is RollOutcome.TripleSixCancelled)
         assertEquals(TurnPhase.TURN_CANCELLED_TRIPLE_SIX, r3.state.phase)
-        assertTrue(r3.state.rolledDice.isEmpty())
-        assertEquals("Three 6s — turn lost", r3.state.lastEventMessage)
-        assertTrue(r3.state.playerByColor(PlayerColor.RED)!!.tokens.all { it.isInBase })
+        assertEquals(3, r3.state.consecutiveSixes)
+        assertTrue(r3.state.remainingDice.isEmpty())
+        assertTrue(r3.state.dicePool.isEmpty())
+        assertEquals("3 sixes – turn lost!", r3.state.lastEventMessage)
 
         val afterCancel = engine.advanceTurnAfterSkip(r3.state)
         assertEquals(PlayerColor.YELLOW, afterCancel.activePlayer.color)
         assertEquals(0, afterCancel.consecutiveSixes)
+        assertEquals(NextRollType.TWO_DICE, afterCancel.nextRollType)
+        assertFalse(afterCancel.isBonusSingleDieRoll)
     }
 
     @Test

@@ -10,6 +10,7 @@ import com.example.engine.GameState
 import com.example.engine.LegalMove
 import com.example.engine.LudoEngine
 import com.example.engine.MatchFormat
+import com.example.engine.NextRollType
 import com.example.engine.PlayerColor
 import com.example.engine.RollOutcome
 import com.example.engine.RuleSetRegistry
@@ -639,15 +640,27 @@ class OnlineRoomRepository(
                 )
                 val nextRollSeq = room.rollSeq + 1
                 val serverSec = room.turnStartedAt?.seconds ?: 0L
-                val dieValue = FairDiceRoller.computeSingleRoll(
-                    roomCode = room.roomCode,
-                    diceSeed = room.diceSeed,
-                    rollSeq = nextRollSeq,
-                    turnStartedAtSeconds = serverSec,
-                    activeColor = activeColor
-                )
-
-                val outcome = engine.applyDiceRoll(state, dieValue)
+                val isTwoDiceRoll = state.nextRollType == NextRollType.TWO_DICE && engine.ruleSet.diceCount >= 2
+                val rolledValues = if (isTwoDiceRoll) {
+                    val (dieA, dieB) = FairDiceRoller.computeDoubleRoll(
+                        roomCode = room.roomCode,
+                        diceSeed = room.diceSeed,
+                        rollSeq = nextRollSeq,
+                        turnStartedAtSeconds = serverSec,
+                        activeColor = activeColor
+                    )
+                    listOf(dieA, dieB)
+                } else {
+                    val dieValue = FairDiceRoller.computeSingleRoll(
+                        roomCode = room.roomCode,
+                        diceSeed = room.diceSeed,
+                        rollSeq = nextRollSeq,
+                        turnStartedAtSeconds = serverSec,
+                        activeColor = activeColor
+                    )
+                    listOf(dieValue)
+                }
+                val outcome = engine.applyRoll(state, rolledValues)
                 val updatedSeats = room.seats.map { seat ->
                     if (seat.color == activeColor && !asBotCoordinator) {
                         seat.copy(
@@ -667,21 +680,30 @@ class OnlineRoomRepository(
                     }
                     is RollOutcome.TripleSixCancelled -> {
                         val advanced = engine.advanceTurnAfterSkip(outcome.state)
+                        val nextName = advanced.activePlayer.nickname
+                        val msg = "3 sixes – turn lost! Next: $nextName"
                         finalState = advanced.copy(
                             lastDiceValue = 6,
                             lastRawDiceValue = 6,
-                            lastEventMessage = "Three 6s — turn lost"
+                            lastSecondDiceValue = null,
+                            lastEventMessage = msg
                         )
-                        summary = "Three 6s — turn lost"
+                        summary = msg
                     }
                     is RollOutcome.NoLegalMoves -> {
                         val advanced = engine.advanceTurnAfterSkip(outcome.state)
+                        val nextName = advanced.activePlayer.nickname
+                        val baseMsg = outcome.state.lastEventMessage.ifBlank {
+                            "${state.activePlayer.nickname} rolled ${rolledValues.joinToString(" & ")} — No legal moves!"
+                        }
+                        val msg = "$baseMsg Next: $nextName"
                         finalState = advanced.copy(
                             lastDiceValue = outcome.state.lastDiceValue,
                             lastRawDiceValue = outcome.state.lastRawDiceValue,
-                            lastEventMessage = outcome.state.lastEventMessage
+                            lastSecondDiceValue = outcome.state.lastSecondDiceValue,
+                            lastEventMessage = msg
                         )
-                        summary = finalState.lastEventMessage
+                        summary = msg
                     }
                     is RollOutcome.SingleLegalMove, is RollOutcome.MultipleLegalMoves -> {
                         finalState = outcome.state
@@ -730,6 +752,7 @@ class OnlineRoomRepository(
         tokenColor: PlayerColor,
         tokenId: Int,
         dieValueUsed: Int? = null,
+        dieSlotId: Int? = null,
         asBotCoordinator: Boolean = false
     ): Result<Unit> {
         val code = roomCode.trim().uppercase()
@@ -750,13 +773,15 @@ class OnlineRoomRepository(
                 }
                 if (!authorized) return@runTransaction
 
-                val move = (if (dieValueUsed != null) {
+                val move = (if (dieSlotId != null && dieSlotId >= 0) {
+                    state.legalMoves.firstOrNull {
+                        it.color == tokenColor && it.includesToken(tokenId) && it.dieSlotId == dieSlotId
+                    }
+                } else null) ?: (if (dieValueUsed != null) {
                     state.legalMoves.firstOrNull {
                         it.color == tokenColor && it.includesToken(tokenId) && it.dieValueUsed == dieValueUsed
                     }
-                } else {
-                    null
-                }) ?: state.legalMoves.firstOrNull {
+                } else null) ?: state.legalMoves.firstOrNull {
                     it.color == tokenColor && it.includesToken(tokenId)
                 } ?: return@runTransaction
 
@@ -870,6 +895,68 @@ class OnlineRoomRepository(
     }
 
     /**
+     * Authoritative Magic-mode Double Dice choice: doubles ONE chosen die in `remainingDice`.
+     */
+    suspend fun submitDoubleDiceChoice(
+        roomCode: String,
+        actorUid: String,
+        expectedTurnSeq: Int,
+        dieValue: Int,
+        dieSlotId: Int? = null,
+        asBotCoordinator: Boolean = false
+    ): Result<Unit> {
+        val code = roomCode.trim().uppercase()
+        val ref = roomsCol.document(code)
+        return try {
+            firestore.runTransaction { tx ->
+                val room = parseRoom(tx.get(ref)) ?: return@runTransaction
+                if (room.status != RoomStatus.PLAYING || room.turnSeq != expectedTurnSeq) return@runTransaction
+                val state = room.gameState ?: return@runTransaction
+                if (state.isMatchFinished || state.phase != TurnPhase.AWAITING_MOVE) return@runTransaction
+
+                val activeColor = state.activePlayer.color
+                val activeSeat = room.seatForColor(activeColor) ?: return@runTransaction
+                val authorized = if (asBotCoordinator) {
+                    activeSeat.isEffectiveBot && room.isBotCoordinator(actorUid)
+                } else {
+                    !activeSeat.isEffectiveBot && activeSeat.uid == actorUid
+                }
+                if (!authorized) return@runTransaction
+
+                val engine = LudoEngine(
+                    ruleSet = RuleSetRegistry.forMode(room.mode, room.matchFormat),
+                    eventRandom = deterministicEventRandom(room.diceSeed, room.turnSeq + 1)
+                )
+                val nextState = if (dieSlotId != null && dieSlotId >= 0) {
+                    engine.applyDoubleDiceToSlot(state, dieSlotId)
+                } else {
+                    engine.applyDoubleDiceToDie(state, dieValue)
+                }
+                if (nextState === state) return@runTransaction
+                val synced = syncGameStateWithSeats(nextState, room.seats)
+
+                tx.update(
+                    ref,
+                    mapOf(
+                        "turnSeq" to room.turnSeq + 1,
+                        "lastActionType" to OnlineActionType.DOUBLE_DICE.name,
+                        "lastActionSummary" to synced.lastEventMessage.take(180),
+                        "gameStateMap" to GameStateFirestoreMapper.toFirestoreMap(synced),
+                        "turnStartedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "rooms/$code")
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Handles turn timer expiry per v2.1 rules:
      * - Auto-rolls if the active player hasn't rolled yet.
      * - Auto-places bomb via botBrain if awaiting bomb placement.
@@ -910,31 +997,62 @@ class OnlineRoomRepository(
                         val serverSec = room.turnStartedAt?.seconds ?: 0L
                         var working = state
                         var rollGuard = 0
-                        while (working.phase == TurnPhase.AWAITING_ROLL && !working.isMatchFinished && rollGuard < 4) {
+                        while (working.phase == TurnPhase.AWAITING_ROLL &&
+                            working.activePlayerIndex == state.activePlayerIndex &&
+                            !working.isMatchFinished &&
+                            rollGuard < 4
+                        ) {
                             rollGuard++
                             nextRollSeq++
-                            val dieVal = FairDiceRoller.computeSingleRoll(
-                                roomCode = room.roomCode,
-                                diceSeed = room.diceSeed,
-                                rollSeq = nextRollSeq,
-                                turnStartedAtSeconds = serverSec,
-                                activeColor = activeColor
-                            )
-                            when (val rollOutcome = engine.applyDiceRoll(working, dieVal)) {
+                            val isTwoDice = working.nextRollType == NextRollType.TWO_DICE && engine.ruleSet.diceCount >= 2
+                            val values = if (isTwoDice) {
+                                val (dieA, dieB) = FairDiceRoller.computeDoubleRoll(
+                                    roomCode = room.roomCode,
+                                    diceSeed = room.diceSeed,
+                                    rollSeq = nextRollSeq,
+                                    turnStartedAtSeconds = serverSec,
+                                    activeColor = activeColor
+                                )
+                                listOf(dieA, dieB)
+                            } else {
+                                val dieVal = FairDiceRoller.computeSingleRoll(
+                                    roomCode = room.roomCode,
+                                    diceSeed = room.diceSeed,
+                                    rollSeq = nextRollSeq,
+                                    turnStartedAtSeconds = serverSec,
+                                    activeColor = activeColor
+                                )
+                                listOf(dieVal)
+                            }
+                            val rollOutcome = engine.applyRoll(working, values)
+                            when (rollOutcome) {
                                 is RollOutcome.RollAgainStacked -> working = rollOutcome.state
                                 is RollOutcome.TripleSixCancelled -> {
-                                    working = engine.advanceTurnAfterSkip(rollOutcome.state).copy(
-                                        lastEventMessage = "${activeSeat.nickname} timed out — Three 6s, turn lost."
+                                    val advanced = engine.advanceTurnAfterSkip(rollOutcome.state)
+                                    working = advanced.copy(
+                                        lastDiceValue = 6,
+                                        lastRawDiceValue = 6,
+                                        lastSecondDiceValue = null,
+                                        lastEventMessage = "3 sixes – turn lost! Next: ${advanced.activePlayer.nickname}"
                                     )
+                                    break
                                 }
                                 is RollOutcome.NoLegalMoves -> {
-                                    working = engine.advanceTurnAfterSkip(rollOutcome.state).copy(
-                                        lastEventMessage = "${activeSeat.nickname} auto-rolled — no legal moves."
+                                    val advanced = engine.advanceTurnAfterSkip(rollOutcome.state)
+                                    val baseMsg = rollOutcome.state.lastEventMessage.ifBlank {
+                                        "${activeSeat.nickname} auto-rolled ${values.joinToString(" & ")} — No legal moves!"
+                                    }
+                                    working = advanced.copy(
+                                        lastDiceValue = rollOutcome.state.lastDiceValue,
+                                        lastRawDiceValue = rollOutcome.state.lastRawDiceValue,
+                                        lastSecondDiceValue = rollOutcome.state.lastSecondDiceValue,
+                                        lastEventMessage = "$baseMsg Next: ${advanced.activePlayer.nickname}"
                                     )
+                                    break
                                 }
                                 is RollOutcome.SingleLegalMove, is RollOutcome.MultipleLegalMoves -> {
                                     working = rollOutcome.state.copy(
-                                        lastEventMessage = "Time up! Auto-rolled ${rollOutcome.state.rolledDice.joinToString(", ")} for ${activeSeat.nickname}."
+                                        lastEventMessage = "Time up! Auto-rolled ${rollOutcome.state.rolledDice.joinToString(" & ")} for ${activeSeat.nickname}."
                                     )
                                 }
                             }
@@ -1167,8 +1285,25 @@ class OnlineRoomRepository(
 
             TurnPhase.AWAITING_MOVE -> {
                 if (state.legalMoves.isEmpty()) return Result.success(Unit)
+                if (state.activePlayer.doubleDiceActive) {
+                    val simEngine = LudoEngine(ruleSet)
+                    val targetDie = botBrain.chooseDoubleDiceTarget(
+                        state = state,
+                        engine = simEngine,
+                        difficulty = activeSeat.effectiveBotDifficulty
+                    )
+                    if (targetDie != null) {
+                        return submitDoubleDiceChoice(
+                            roomCode = code,
+                            actorUid = coordinatorUid,
+                            expectedTurnSeq = expectedTurnSeq,
+                            dieValue = targetDie,
+                            asBotCoordinator = true
+                        )
+                    }
+                }
                 val chosen: LegalMove = if (state.legalMoves.size == 1) {
-                    state.legalMoves.first()
+                    state.legalMoves.firstOrNull() ?: return Result.success(Unit)
                 } else {
                     botBrain.chooseMove(
                         state = state,
@@ -1184,6 +1319,7 @@ class OnlineRoomRepository(
                     tokenColor = chosen.color,
                     tokenId = chosen.tokenId,
                     dieValueUsed = chosen.dieValueUsed,
+                    dieSlotId = chosen.dieSlotId.takeIf { it >= 0 },
                     asBotCoordinator = true
                 )
             }

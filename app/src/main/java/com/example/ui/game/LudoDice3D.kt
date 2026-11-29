@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.diagnostics.DebugRollOverride
 import com.example.engine.PlayerColor
 import com.example.ui.theme.LocalLudoTheme
 import com.example.ui.theme.LudoTheme
@@ -464,7 +465,12 @@ fun LudoDice3D(
                     if (resultCallback != null) {
                         if (internalRolling) return@clickable
                         internalRolling = true
-                        val rolledValue = if (isGoldenDice) 6 else DiceCube3DEngine.rollRandomFace(random)
+                        val rolledValue = if (isGoldenDice) {
+                            6
+                        } else {
+                            DebugRollOverride.consumeSingleOrNull()
+                                ?: DiceCube3DEngine.rollRandomFace(random)
+                        }
                         latestOnRollStarted?.invoke()
                         coroutineScope.launch {
                             try {
@@ -561,6 +567,8 @@ fun LudoDoubleDice3D(
     isRolling: Boolean,
     canRoll: Boolean,
     activeColor: PlayerColor,
+    isGoldenDiceFirst: Boolean = false,
+    showTapHint: Boolean = false,
     rolledDice: List<Int> = emptyList(),
     remainingDice: List<Int> = emptyList(),
     selectedDieValue: Int? = null,
@@ -571,7 +579,7 @@ fun LudoDoubleDice3D(
     onRollStarted: (() -> Unit)? = null,
     onDoubleRollResult: ((Int, Int) -> Unit)? = null,
     random: Random = Random.Default,
-    dieSize: Dp = 56.dp,
+    dieSize: Dp = 48.dp,
     modifier: Modifier = Modifier
 ) {
     val theme = LocalLudoTheme.current
@@ -591,8 +599,13 @@ fun LudoDoubleDice3D(
         if (resultCallback != null) {
             if (!localRolling && !isRolling && canRoll) {
                 localRolling = true
-                val v1 = DiceCube3DEngine.rollRandomFace(random)
-                val v2 = DiceCube3DEngine.rollRandomFace(random)
+                val forcedPair = if (isGoldenDiceFirst) {
+                    DebugRollOverride.consumeSingleOrNull()?.let { 6 to it }
+                } else {
+                    DebugRollOverride.consumePairOrNull { DiceCube3DEngine.rollRandomFace(random) }
+                }
+                val v1 = forcedPair?.first ?: if (isGoldenDiceFirst) 6 else DiceCube3DEngine.rollRandomFace(random)
+                val v2 = forcedPair?.second ?: DiceCube3DEngine.rollRandomFace(random)
                 localFirst = v1
                 localSecond = v2
                 localTrigger += 1
@@ -609,11 +622,13 @@ fun LudoDoubleDice3D(
     }
 
     val effectiveTrigger = rollTrigger + localTrigger
-    val shownFirst = if (localRolling) localFirst else firstValue.coerceIn(1, 6)
-    val shownSecond = if (localRolling) localSecond else secondValue.coerceIn(1, 6)
+    val rawFirst = if (localRolling) localFirst else firstValue
+    val rawSecond = if (localRolling) localSecond else secondValue
+    val shownFirst = rawFirst.coerceIn(1, 6)
+    val shownSecond = rawSecond.coerceIn(1, 6)
 
-    val die0Effective = rolledDice.getOrNull(0) ?: shownFirst
-    val die1Effective = rolledDice.getOrNull(1) ?: shownSecond
+    val die0Effective = rolledDice.getOrNull(0) ?: rawFirst
+    val die1Effective = rolledDice.getOrNull(1) ?: rawSecond
     val (die0Remaining, die1Remaining) = if (rolledDice.size >= 2) {
         val remCounts = remainingDice.groupingBy { it }.eachCount().toMutableMap()
         val firstRem = (remCounts[die0Effective] ?: 0) > 0
@@ -634,17 +649,17 @@ fun LudoDoubleDice3D(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Box(
             modifier = Modifier
                 .then(
                     if (die0Selected) {
-                        Modifier.border(2.5.dp, playerColor, RoundedCornerShape(16.dp))
+                        Modifier.border(2.5.dp, playerColor, RoundedCornerShape(14.dp))
                     } else Modifier
                 )
                 .padding(2.dp)
-                .alpha(if (isMovePhaseVisual && !die0Remaining) 0.38f else 1f)
+                .alpha(if (isMovePhaseVisual && !die0Remaining) 0.34f else if (isMovePhaseVisual && !die0Playable) 0.55f else 1f)
                 .then(
                     if (die0Playable && onSelectDieValue != null) {
                         Modifier.clickable { onSelectDieValue(die0Effective) }
@@ -657,6 +672,8 @@ fun LudoDoubleDice3D(
                 isRolling = isRolling || localRolling,
                 canRoll = canRoll,
                 activeColor = activeColor,
+                isGoldenDice = isGoldenDiceFirst,
+                showTapHint = showTapHint,
                 onRollClick = triggerDoubleRoll,
                 size = dieSize,
                 testTag = "dice_roll_button"
@@ -666,11 +683,11 @@ fun LudoDoubleDice3D(
             modifier = Modifier
                 .then(
                     if (die1Selected) {
-                        Modifier.border(2.5.dp, playerColor, RoundedCornerShape(16.dp))
+                        Modifier.border(2.5.dp, playerColor, RoundedCornerShape(14.dp))
                     } else Modifier
                 )
                 .padding(2.dp)
-                .alpha(if (isMovePhaseVisual && !die1Remaining) 0.38f else 1f)
+                .alpha(if (isMovePhaseVisual && !die1Remaining) 0.34f else if (isMovePhaseVisual && !die1Playable) 0.55f else 1f)
                 .then(
                     if (die1Playable && onSelectDieValue != null) {
                         Modifier.clickable { onSelectDieValue(die1Effective) }
@@ -683,6 +700,8 @@ fun LudoDoubleDice3D(
                 isRolling = isRolling || localRolling,
                 canRoll = canRoll,
                 activeColor = activeColor,
+                isGoldenDice = false,
+                showTapHint = showTapHint,
                 onRollClick = triggerDoubleRoll,
                 size = dieSize,
                 testTag = "dice_roll_button_2"

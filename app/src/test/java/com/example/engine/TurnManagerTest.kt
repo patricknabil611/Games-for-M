@@ -185,7 +185,7 @@ class TurnManagerTest {
     }
 
     @Test
-    fun rollingSixStacksIntoTrayAndKeepsSamePlayerRolling() {
+    fun rollingSixQueuesBonusSingleDieRollForSamePlayer() {
         val engine = LudoEngine(ruleSet = quickRules, eventRandom = Random(11))
         val initial = engine.createGame(
             playerSetups = listOf(
@@ -196,11 +196,12 @@ class TurnManagerTest {
             matchFormat = MatchFormat.ONE_VS_ONE
         )
 
-        val rolled = engine.applyDiceRoll(initial, 6)
+        val rolled = engine.applyRoll(initial, listOf(6, 2))
         assertTrue(rolled is RollOutcome.RollAgainStacked)
         assertEquals(PlayerColor.RED, rolled.state.activePlayer.color)
         assertEquals(TurnPhase.AWAITING_ROLL, rolled.state.phase)
-        assertEquals(listOf(6), rolled.state.rolledDice)
+        assertEquals(NextRollType.BONUS_SINGLE, rolled.state.nextRollType)
+        assertEquals(listOf(6, 2), rolled.state.rolledDice)
         assertEquals(1, rolled.state.consecutiveSixes)
     }
 }

@@ -95,7 +95,7 @@ fun OnlineHubScreen(
     var joinCodeInput by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(selectedMode) {
-        if (selectedMode == GameModeId.ELIMINATION && selectedFormat == MatchFormat.ONE_VS_ONE) {
+        if (selectedFormat.playerCount !in selectedMode.minPlayers..selectedMode.maxPlayers) {
             selectedFormat = MatchFormat.FOUR_PLAYERS
         }
     }
@@ -324,14 +324,19 @@ fun OnlineHubScreen(
 
                     Spacer(Modifier.height(10.dp))
 
-                    // Match format selector (1v1 / 4 Players / 2v2 Team)
+                    // Match format selector (1v1 / 3 Players / 4 Players / 2v2 Team)
                     Text(
                         text = "Match Format",
                         style = MaterialTheme.typography.labelLarge,
                         color = theme.surfaceMutedText
                     )
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         MatchFormat.entries.forEach { format ->
                             val enabled = format.playerCount in selectedMode.minPlayers..selectedMode.maxPlayers
                             val isSelected = selectedFormat == format

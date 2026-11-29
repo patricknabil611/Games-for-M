@@ -32,6 +32,7 @@ fun modeAccentColor(mode: GameModeId, theme: LudoTheme = ArcadeLightTheme): Colo
 
 fun powerUpAccentColor(type: PowerUpType, theme: LudoTheme = ArcadeLightTheme): Color = when (type) {
     PowerUpType.ROCKET -> lerp(theme.red, theme.yellow, 0.45f)
+    PowerUpType.DOUBLE_DICE -> lerp(theme.green, theme.blue, 0.35f)
     PowerUpType.GOLDEN_DICE -> theme.yellow
     PowerUpType.SHIELD -> theme.blue
     PowerUpType.BOMB_TRAP -> theme.red

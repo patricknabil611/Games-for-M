@@ -44,6 +44,7 @@ enum class MatchFormat(
     val isTeamFormat: Boolean = false
 ) {
     ONE_VS_ONE("1v1", "1v1", playerCount = 2, isTeamFormat = false),
+    THREE_PLAYERS("3 Players", "3P", playerCount = 3, isTeamFormat = false),
     FOUR_PLAYERS("4 Players", "4P", playerCount = 4, isTeamFormat = false),
     TEAMS_2V2("2v2 Team", "2v2", playerCount = 4, isTeamFormat = true);
 
@@ -54,9 +55,14 @@ enum class MatchFormat(
             entries.firstOrNull { it.name == raw }?.let { return it }
             return when (raw?.uppercase()) {
                 "1V1", "TWO_PLAYERS" -> ONE_VS_ONE
+                "3P", "THREE_PLAYERS" -> THREE_PLAYERS
                 "2V2", "TEAMS", "TEAMS_2V2" -> TEAMS_2V2
                 "4P", "FOUR_PLAYERS" -> FOUR_PLAYERS
-                else -> if (fallbackPlayerCount <= 2) ONE_VS_ONE else FOUR_PLAYERS
+                else -> when {
+                    fallbackPlayerCount <= 2 -> ONE_VS_ONE
+                    fallbackPlayerCount == 3 -> THREE_PLAYERS
+                    else -> FOUR_PLAYERS
+                }
             }
         }
     }
@@ -181,10 +187,15 @@ enum class PowerUpType(
         shortLabel = "Rocket",
         description = "Launches this token forward a random 1–8 squares."
     ),
+    DOUBLE_DICE(
+        title = "Double Dice",
+        shortLabel = "2× Die",
+        description = "Doubles the value of one chosen die on your roll!"
+    ),
     GOLDEN_DICE(
         title = "Golden Dice",
         shortLabel = "Golden 6",
-        description = "Your next dice roll is a guaranteed 6!"
+        description = "Your next dice roll includes a guaranteed 6!"
     ),
     SHIELD(
         title = "Shield",
@@ -202,7 +213,7 @@ enum class PowerUpType(
             if (raw.isNullOrBlank()) return null
             entries.firstOrNull { it.name == raw }?.let { return it }
             return when (raw.trim().uppercase()) {
-                "DOUBLE_DICE" -> GOLDEN_DICE
+                "DOUBLE_DICE" -> DOUBLE_DICE
                 else -> null
             }
         }
@@ -374,6 +385,25 @@ data class StepTarget(
     val outerWrap51: Boolean = false
 )
 
+/**
+ * Identifies what kind of roll is expected next during [TurnPhase.AWAITING_ROLL].
+ * The UI reads ONLY this field to decide whether to show two dice or a single bonus die.
+ */
+enum class NextRollType {
+    TWO_DICE,
+    BONUS_SINGLE
+}
+
+/**
+ * A single die in the active turn's collected dice pool, uniquely identified by [id].
+ * Two 6s in the same pool always have distinct [id]s so spending one never removes both.
+ */
+data class DieSlot(
+    val id: Int,
+    val value: Int,
+    val used: Boolean = false
+)
+
 data class LegalMove(
     val tokenId: Int,
     val color: PlayerColor,
@@ -393,6 +423,7 @@ data class LegalMove(
     val collectedTileId: Int? = null,
     val triggeredBomb: BombTrap? = null,
     val dieValueUsed: Int = stepPath.size,
+    val dieSlotId: Int = -1,
     val tokenIds: List<Int> = listOf(tokenId),
     val isJointMove: Boolean = false,
     val formsBlockade: Boolean = false,
@@ -425,9 +456,14 @@ data class GameState(
     val lastDiceValue: Int? = null,
     val lastRawDiceValue: Int? = null,
     val lastSecondDiceValue: Int? = null,
+    val dicePool: List<DieSlot> = emptyList(),
     val rolledDice: List<Int> = emptyList(),
     val remainingDice: List<Int> = emptyList(),
+    val selectedDieId: Int? = null,
     val selectedDieValue: Int? = null,
+    val nextRollType: NextRollType = NextRollType.TWO_DICE,
+    val isBonusSingleDieRoll: Boolean = false,
+    val pendingSixBonusRoll: Boolean = false,
     val earnedBonusRollThisTurn: Boolean = false,
     val pendingBonusRolls: Int = 0,
     val wasDiceDoubled: Boolean = false,
@@ -448,7 +484,9 @@ data class GameState(
     val lastHomeUnlockedColor: PlayerColor? = null,
     val lastHomeUnlockEventId: Int = 0
 ) {
-    val activePlayer: PlayerState get() = players[activePlayerIndex]
+    val activePlayer: PlayerState
+        get() = players[activePlayerIndex.coerceIn(0, (players.size - 1).coerceAtLeast(0))]
+
     val hasWinner: Boolean get() = finishOrder.isNotEmpty()
     val winner: PlayerColor? get() = finishOrder.firstOrNull()
     val isMatchFinished: Boolean get() = phase == TurnPhase.MATCH_FINISHED
@@ -461,9 +499,47 @@ data class GameState(
         chaosState.activeSafeTrackIndices ?: LudoBoardGeometry.SAFE_TRACK_INDICES
 
     /**
+     * Returns [dicePool] if populated, or safely synthesizes slot records from legacy
+     * [rolledDice]/[remainingDice] lists so deserialized or test-constructed states stay consistent.
+     */
+    fun effectiveDicePool(): List<DieSlot> {
+        if (dicePool.isNotEmpty()) return dicePool
+        if (rolledDice.isEmpty() && remainingDice.isEmpty()) return emptyList()
+        val source = rolledDice.ifEmpty { remainingDice }
+        val remCounts = remainingDice.groupingBy { it }.eachCount().toMutableMap()
+        return source.mapIndexed { idx, value ->
+            val left = remCounts[value] ?: 0
+            val isUnspent = if (left > 0) {
+                remCounts[value] = left - 1
+                true
+            } else {
+                false
+            }
+            DieSlot(id = idx, value = value, used = !isUnspent)
+        }
+    }
+
+    fun unspentDiceSlots(): List<DieSlot> = effectiveDicePool().filter { !it.used }
+
+    fun playableDiceSlots(): List<DieSlot> {
+        if (legalMoves.isEmpty()) return emptyList()
+        val unspent = unspentDiceSlots()
+        if (unspent.isEmpty()) return emptyList()
+        val slotIdsWithMoves = legalMoves.mapNotNull { m -> m.dieSlotId.takeIf { it >= 0 } }.toSet()
+        val valuesWithMoves = legalMoves.map { it.dieValueUsed }.toSet()
+        return if (slotIdsWithMoves.isNotEmpty()) {
+            unspent.filter { it.id in slotIdsWithMoves }
+        } else {
+            unspent.filter { it.value in valuesWithMoves }
+        }
+    }
+
+    /**
      * Distinct unspent die values that currently have at least one legal token move.
      */
     fun playableDiceValues(): List<Int> {
+        val slots = playableDiceSlots()
+        if (slots.isNotEmpty()) return slots.map { it.value }.distinct()
         if (legalMoves.isEmpty()) return emptyList()
         val playableSet = legalMoves.map { it.dieValueUsed }.toSet()
         val ordered = remainingDice.distinct().filter { it in playableSet }
@@ -471,36 +547,62 @@ data class GameState(
     }
 
     /**
+     * Active [DieSlot] currently targeted by the player for their next token tap.
+     */
+    fun effectiveSelectedDieSlot(): DieSlot? {
+        val playable = playableDiceSlots()
+        if (playable.isEmpty()) return null
+        if (selectedDieId != null) {
+            playable.firstOrNull { it.id == selectedDieId }?.let { return it }
+        }
+        if (selectedDieValue != null) {
+            playable.firstOrNull { it.value == selectedDieValue }?.let { return it }
+        }
+        return playable.firstOrNull()
+    }
+
+    /**
      * Active die value currently targeted by the player for their next token tap.
      */
     fun effectiveSelectedDieValue(): Int? {
+        effectiveSelectedDieSlot()?.let { return it.value }
         val playable = playableDiceValues()
         if (playable.isEmpty()) return null
         return if (selectedDieValue != null && selectedDieValue in playable) {
             selectedDieValue
         } else {
-            playable.first()
+            playable.firstOrNull()
         }
     }
 
     /**
-     * Legal moves filtered to the currently selected die number (for board highlighting).
+     * Legal moves filtered to the currently selected die slot (for board highlighting).
      */
     fun legalMovesForSelectedDie(): List<LegalMove> {
+        val slot = effectiveSelectedDieSlot()
+        if (slot != null) {
+            val bySlot = legalMoves.filter { it.dieSlotId == slot.id }
+            if (bySlot.isNotEmpty()) return bySlot
+            val byValue = legalMoves.filter { it.dieValueUsed == slot.value }
+            if (byValue.isNotEmpty()) return byValue
+        }
         val chosenDie = effectiveSelectedDieValue() ?: return legalMoves
         return legalMoves.filter { it.dieValueUsed == chosenDie }
     }
 
     /**
-     * Resolves the legal move for [tokenRef], preferring the currently selected die value
+     * Resolves the legal move for [tokenRef], preferring the currently selected die slot
      * and gracefully falling back to another remaining die if only that die can move [tokenRef].
      * Also matches either token ID of a Master Joint Token.
      */
     fun resolveMoveForToken(tokenRef: TokenRef): LegalMove? {
-        val chosenDie = effectiveSelectedDieValue()
-        if (chosenDie != null) {
+        val slot = effectiveSelectedDieSlot()
+        if (slot != null) {
             legalMoves.firstOrNull {
-                it.color == tokenRef.color && it.includesToken(tokenRef.tokenId) && it.dieValueUsed == chosenDie
+                it.color == tokenRef.color && it.includesToken(tokenRef.tokenId) && it.dieSlotId == slot.id
+            }?.let { return it }
+            legalMoves.firstOrNull {
+                it.color == tokenRef.color && it.includesToken(tokenRef.tokenId) && it.dieValueUsed == slot.value
             }?.let { return it }
         }
         return legalMoves.firstOrNull {
@@ -513,11 +615,12 @@ sealed interface RollOutcome {
     val state: GameState
 
     /**
-     * Player rolled a 6 and stacked it into the roll tray; they must roll again immediately.
+     * Player rolled at least one 6 and earned a single bonus die roll before moving.
      */
     data class RollAgainStacked(
         override val state: GameState,
-        val rolledValue: Int
+        val rolledValue: Int,
+        val rolledValues: List<Int> = listOf(rolledValue)
     ) : RollOutcome
 
     data class SingleLegalMove(

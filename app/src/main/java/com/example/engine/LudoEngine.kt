@@ -56,7 +56,9 @@ class LudoEngine(
             phase = TurnPhase.AWAITING_ROLL,
             timedDurationSeconds = timedDurationSeconds,
             timedRemainingSeconds = timedDurationSeconds,
-            lastEventMessage = buildStartMessage(mode, matchFormat, ordered.first().nickname)
+            nextRollType = NextRollType.TWO_DICE,
+            isBonusSingleDieRoll = false,
+            lastEventMessage = buildStartMessage(mode, matchFormat, ordered.firstOrNull()?.nickname ?: "Player 1")
         )
         return if (ruleSet.magicItemsEnabled) {
             spawnInitialMagicItems(initialState)
@@ -93,176 +95,546 @@ class LudoEngine(
         TurnManager.upcomingTurnCycle(state, ruleSet)
 
     /**
+     * Selects a specific unspent [DieSlot] by its unique [dieSlotId].
+     */
+    fun selectDieSlot(state: GameState, dieSlotId: Int): GameState {
+        if (state.phase != TurnPhase.AWAITING_MOVE) return state
+        val slot = state.playableDiceSlots().firstOrNull { it.id == dieSlotId } ?: return state
+        return state.copy(selectedDieId = slot.id, selectedDieValue = slot.value)
+    }
+
+    /**
      * Selects which unspent die value from the roll tray is currently targeted for token taps.
      */
     fun selectDieValue(state: GameState, dieValue: Int): GameState {
         if (state.phase != TurnPhase.AWAITING_MOVE) return state
+        val slot = state.playableDiceSlots().firstOrNull { it.value == dieValue }
+        if (slot != null) {
+            return state.copy(selectedDieId = slot.id, selectedDieValue = slot.value)
+        }
         val playable = state.playableDiceValues()
         if (dieValue !in playable) return state
         return state.copy(selectedDieValue = dieValue)
     }
 
     /**
-     * Rolls a single die (1..6) using Yalla-Ludo roll stacking:
-     * - If Golden Dice is active on the player, forces the roll to 6 and consumes 1 charge.
-     * - Rolling a 6 stacks 6 into [GameState.rolledDice] and keeps phase = AWAITING_ROLL
-     *   so the player rolls again immediately.
-     * - Three 6s in a row discards the entire tray and cancels the turn ("Three 6s — turn lost").
-     * - Rolling a non-6 (or a Dice Storm doubled roll) ends the stack and transitions to AWAITING_MOVE
-     *   so the player can spend all stacked tray values one by one in any order.
+     * Returns true when the active player holds an active Magic [PowerUpType.DOUBLE_DICE]
+     * charge and doubling the specific [dieSlotId] produces at least one legal move.
      */
-    fun applyDiceRoll(
+    fun canDoubleSlot(state: GameState, dieSlotId: Int): Boolean {
+        if (state.phase != TurnPhase.AWAITING_MOVE) return false
+        if (!state.activePlayer.doubleDiceActive) return false
+        val slot = state.unspentDiceSlots().firstOrNull { it.id == dieSlotId } ?: return false
+        val doubled = (slot.value * 2).coerceAtMost(12)
+        val allowDoubledSixBase = slot.value == 6
+        return computeLegalMoves(
+            state = state,
+            diceValue = doubled,
+            allowBaseEntryOverride = allowDoubledSixBase,
+            dieSlotId = slot.id
+        ).isNotEmpty()
+    }
+
+    /**
+     * Returns true when the active player holds an active Magic [PowerUpType.DOUBLE_DICE]
+     * charge and doubling one unspent die of [dieValue] produces at least one legal move.
+     */
+    fun canDoubleDie(state: GameState, dieValue: Int): Boolean {
+        val slot = state.unspentDiceSlots().firstOrNull { it.value == dieValue } ?: return false
+        return canDoubleSlot(state, slot.id)
+    }
+
+    /**
+     * Magic / Power-Up mode: doubles the value of ONE specific unspent [DieSlot] by [dieSlotId],
+     * consuming `activePlayer.doubleDiceActive` and recomputing legal moves.
+     */
+    fun applyDoubleDiceToSlot(state: GameState, dieSlotId: Int): GameState {
+        if (!canDoubleSlot(state, dieSlotId)) return state
+        val pool = state.effectiveDicePool()
+        val targetSlot = pool.firstOrNull { it.id == dieSlotId && !it.used } ?: return state
+        val oldVal = targetSlot.value
+        val doubled = (oldVal * 2).coerceAtMost(12)
+
+        val updatedPool = pool.map { slot ->
+            if (slot.id == dieSlotId) slot.copy(value = doubled) else slot
+        }
+        val updatedRolled = updatedPool.map { it.value }
+        val updatedRemaining = updatedPool.filter { !it.used }.map { it.value }
+        val updatedLastFirst = if (state.lastDiceValue == oldVal) doubled else state.lastDiceValue
+        val updatedLastSecond = if (state.lastDiceValue != oldVal && state.lastSecondDiceValue == oldVal) {
+            doubled
+        } else {
+            state.lastSecondDiceValue
+        }
+        val updatedPlayers = state.players.mapIndexed { idx, p ->
+            if (idx == state.activePlayerIndex) p.copy(doubleDiceActive = false) else p
+        }
+        val baseEntrySlotIds = if (oldVal == 6) setOf(dieSlotId) else emptySet()
+        val preMove = state.copy(
+            players = updatedPlayers,
+            lastDiceValue = updatedLastFirst,
+            lastSecondDiceValue = updatedLastSecond,
+            dicePool = updatedPool,
+            rolledDice = updatedRolled,
+            remainingDice = updatedRemaining,
+            wasDoubleDiceRoll = true
+        )
+        val nextMoves = computeLegalMovesForPool(
+            state = preMove,
+            slots = updatedPool.filter { !it.used },
+            baseEntrySlotIds = baseEntrySlotIds
+        )
+        if (nextMoves.isEmpty()) return state
+        val preferredMove = nextMoves.firstOrNull { it.dieSlotId == dieSlotId } ?: nextMoves.firstOrNull()
+        return preMove.copy(
+            legalMoves = nextMoves,
+            selectedDieId = preferredMove?.dieSlotId,
+            selectedDieValue = preferredMove?.dieValueUsed,
+            lastEventMessage = "${state.activePlayer.nickname} doubled $oldVal → $doubled!"
+        )
+    }
+
+    /**
+     * Convenience wrapper doubling the first unspent die matching [dieValue].
+     */
+    fun applyDoubleDiceToDie(state: GameState, dieValue: Int): GameState {
+        val slot = state.unspentDiceSlots().firstOrNull { it.value == dieValue } ?: return state
+        return applyDoubleDiceToSlot(state, slot.id)
+    }
+
+    /**
+     * SINGLE UNIFIED ROLL ENTRY POINT for both humans and bots across all modes.
+     *
+     * Rules enforced in one place:
+     * - [NextRollType.TWO_DICE]: Opening roll of a turn rolls TWO dice together (`rawValues` size >= 2).
+     *   - If either die (or both) is a 6, grants EXACTLY ONE [NextRollType.BONUS_SINGLE] roll BEFORE any move.
+     *     (6+6 still grants only ONE bonus die, and counts as 2 sixes.)
+     *   - If no 6 is rolled, rolling finishes and the 2-die pool enters [TurnPhase.AWAITING_MOVE].
+     * - [NextRollType.BONUS_SINGLE]: Rolls ONE bonus die (`rawValues` size >= 1).
+     *   - If it is a 6 and total sixes in the turn reaches [LudoRuleSet.maxConsecutiveSixes] (3):
+     *     turn is LOST immediately (all dice discarded, next player).
+     *   - If it is a 6 and total sixes < 3: adds the 6 to the pool and grants another [NextRollType.BONUS_SINGLE] roll.
+     *   - If it is NOT a 6: adds it to the pool; ALL collected dice (1–4 slots) now enter [TurnPhase.AWAITING_MOVE].
+     */
+    fun applyRoll(
         state: GameState,
-        rawDiceValue: Int
+        rawValues: List<Int>
     ): RollOutcome {
-        require(rawDiceValue in 1..6) { "Dice value must be 1..6" }
-        if (state.isMatchFinished || state.phase != TurnPhase.AWAITING_ROLL) {
+        if (state.isMatchFinished || state.phase != TurnPhase.AWAITING_ROLL || state.players.isEmpty()) {
             return RollOutcome.NoLegalMoves(state)
         }
 
         val active = state.activePlayer
-        val usedGoldenDice = active.goldenDiceCharges > 0
-        val effectiveRaw = if (usedGoldenDice) 6 else rawDiceValue
+        val existingPool = state.effectiveDicePool()
+        val nextBaseId = (existingPool.maxOfOrNull { it.id } ?: -1) + 1
 
-        val usedDiceStorm = active.diceStormCharges > 0
-        val effectiveDice = if (usedDiceStorm) (effectiveRaw * 2).coerceAtMost(12) else effectiveRaw
+        return when (state.nextRollType) {
+            NextRollType.TWO_DICE -> {
+                val rawA = rawValues.getOrNull(0)
+                val rawB = rawValues.getOrNull(1)
+                require(rawA != null && rawB != null && rawA in 1..6 && rawB in 1..6) {
+                    "TWO_DICE roll requires two dice values in 1..6 (got $rawValues)"
+                }
 
-        val playersAfterCharges = state.players.mapIndexed { idx, p ->
-            if (idx == state.activePlayerIndex) {
+                val usedGoldenDice = active.goldenDiceCharges > 0
+                val effectiveRawA = if (usedGoldenDice) 6 else rawA
+                val effectiveRawB = rawB
+
+                val usedDiceStorm = active.diceStormCharges > 0
+                val valA = if (usedDiceStorm) (effectiveRawA * 2).coerceAtMost(12) else effectiveRawA
+                val valB = if (usedDiceStorm) (effectiveRawB * 2).coerceAtMost(12) else effectiveRawB
+
+                val playersAfterCharges = consumeRollCharges(
+                    players = state.players,
+                    activeIndex = state.activePlayerIndex,
+                    usedGoldenDice = usedGoldenDice,
+                    usedDiceStorm = usedDiceStorm
+                )
+
+                val sixesInRoll = (if (effectiveRawA == 6) 1 else 0) + (if (effectiveRawB == 6) 1 else 0)
+                val nextSixCount = state.consecutiveSixes + sixesInRoll
+
+                if (sixesInRoll > 0 && nextSixCount >= ruleSet.maxConsecutiveSixes) {
+                    return buildTripleSixCancelled(
+                        state = state,
+                        playersAfterCharges = playersAfterCharges,
+                        lastDiceValue = valA,
+                        lastRawDiceValue = effectiveRawA,
+                        lastSecondDiceValue = valB,
+                        usedGoldenDice = usedGoldenDice,
+                        usedDiceStorm = usedDiceStorm
+                    )
+                }
+
+                val slotA = DieSlot(id = nextBaseId, value = valA, used = false)
+                val slotB = DieSlot(id = nextBaseId + 1, value = valB, used = false)
+                val updatedPool = existingPool + slotA + slotB
+                val allValues = updatedPool.map { it.value }
+                val unspentValues = updatedPool.filter { !it.used }.map { it.value }
+
+                if (sixesInRoll > 0) {
+                    // Opening roll had 6+x or 6+6: ALWAYS grant exactly ONE bonus single die before moving!
+                    val stackedState = state.copy(
+                        players = playersAfterCharges,
+                        phase = TurnPhase.AWAITING_ROLL,
+                        lastDiceValue = valA,
+                        lastRawDiceValue = effectiveRawA,
+                        lastSecondDiceValue = valB,
+                        dicePool = updatedPool,
+                        rolledDice = allValues,
+                        remainingDice = unspentValues,
+                        selectedDieId = null,
+                        selectedDieValue = null,
+                        nextRollType = NextRollType.BONUS_SINGLE,
+                        isBonusSingleDieRoll = true,
+                        pendingSixBonusRoll = true,
+                        earnedBonusRollThisTurn = true,
+                        wasDiceDoubled = state.wasDiceDoubled || usedDiceStorm,
+                        wasDoubleDiceRoll = false,
+                        wasGoldenDiceRoll = usedGoldenDice,
+                        consecutiveSixes = nextSixCount,
+                        legalMoves = emptyList(),
+                        lastEventMessage = buildString {
+                            if (usedGoldenDice) append("Golden Dice! ")
+                            if (usedDiceStorm) append("Dice Storm! ")
+                            append("${active.nickname} rolled $valA & $valB — roll bonus die!")
+                        }
+                    )
+                    return RollOutcome.RollAgainStacked(
+                        state = stackedState,
+                        rolledValue = valA,
+                        rolledValues = listOf(valA, valB)
+                    )
+                }
+
+                val baseEntrySlotIds = buildSet {
+                    if (usedDiceStorm && effectiveRawA == 6) add(slotA.id)
+                    if (usedDiceStorm && effectiveRawB == 6) add(slotB.id)
+                }
+                finalizePoolIntoMovePhase(
+                    state = state,
+                    playersAfterCharges = playersAfterCharges,
+                    updatedPool = updatedPool,
+                    lastDiceValue = valA,
+                    lastRawDiceValue = effectiveRawA,
+                    lastSecondDiceValue = valB,
+                    nextSixCount = nextSixCount,
+                    usedGoldenDice = usedGoldenDice,
+                    usedDiceStorm = usedDiceStorm,
+                    baseEntrySlotIds = baseEntrySlotIds
+                )
+            }
+
+            NextRollType.BONUS_SINGLE -> {
+                val rawValue = rawValues.firstOrNull()
+                require(rawValue != null && rawValue in 1..6) {
+                    "BONUS_SINGLE roll requires a die value in 1..6 (got $rawValues)"
+                }
+
+                val usedGoldenDice = active.goldenDiceCharges > 0
+                val effectiveRaw = if (usedGoldenDice) 6 else rawValue
+
+                val usedDiceStorm = active.diceStormCharges > 0
+                val effectiveValue = if (usedDiceStorm) (effectiveRaw * 2).coerceAtMost(12) else effectiveRaw
+
+                val playersAfterCharges = consumeRollCharges(
+                    players = state.players,
+                    activeIndex = state.activePlayerIndex,
+                    usedGoldenDice = usedGoldenDice,
+                    usedDiceStorm = usedDiceStorm
+                )
+
+                val isSix = effectiveRaw == 6
+                val nextSixCount = if (isSix) state.consecutiveSixes + 1 else state.consecutiveSixes
+
+                // Three 6s in the same turn: turn lost immediately, ALL collected dice discarded!
+                if (isSix && nextSixCount >= ruleSet.maxConsecutiveSixes) {
+                    return buildTripleSixCancelled(
+                        state = state,
+                        playersAfterCharges = playersAfterCharges,
+                        lastDiceValue = effectiveValue,
+                        lastRawDiceValue = 6,
+                        lastSecondDiceValue = null,
+                        usedGoldenDice = usedGoldenDice,
+                        usedDiceStorm = usedDiceStorm
+                    )
+                }
+
+                val newSlot = DieSlot(id = nextBaseId, value = effectiveValue, used = false)
+                val updatedPool = existingPool + newSlot
+                val allValues = updatedPool.map { it.value }
+                val unspentValues = updatedPool.filter { !it.used }.map { it.value }
+
+                if (isSix) {
+                    // Bonus die is another 6 (and total sixes < 3): roll one more single bonus die before moving!
+                    val stackedState = state.copy(
+                        players = playersAfterCharges,
+                        phase = TurnPhase.AWAITING_ROLL,
+                        lastDiceValue = effectiveValue,
+                        lastRawDiceValue = effectiveRaw,
+                        lastSecondDiceValue = null,
+                        dicePool = updatedPool,
+                        rolledDice = allValues,
+                        remainingDice = unspentValues,
+                        selectedDieId = null,
+                        selectedDieValue = null,
+                        nextRollType = NextRollType.BONUS_SINGLE,
+                        isBonusSingleDieRoll = true,
+                        pendingSixBonusRoll = true,
+                        earnedBonusRollThisTurn = true,
+                        wasDiceDoubled = state.wasDiceDoubled || usedDiceStorm,
+                        wasDoubleDiceRoll = false,
+                        wasGoldenDiceRoll = usedGoldenDice,
+                        consecutiveSixes = nextSixCount,
+                        legalMoves = emptyList(),
+                        lastEventMessage = buildString {
+                            if (usedGoldenDice) append("Golden Dice! ")
+                            append("${active.nickname} rolled bonus 6 (${allValues.joinToString(", ")}) — roll again!")
+                        }
+                    )
+                    return RollOutcome.RollAgainStacked(
+                        state = stackedState,
+                        rolledValue = effectiveValue,
+                        rolledValues = listOf(effectiveValue)
+                    )
+                }
+
+                val baseEntrySlotIds = buildSet {
+                    if (state.wasDiceDoubled || usedDiceStorm) {
+                        updatedPool.filter { !it.used && it.value == 12 }.forEach { add(it.id) }
+                    }
+                }
+                finalizePoolIntoMovePhase(
+                    state = state,
+                    playersAfterCharges = playersAfterCharges,
+                    updatedPool = updatedPool,
+                    lastDiceValue = effectiveValue,
+                    lastRawDiceValue = effectiveRaw,
+                    lastSecondDiceValue = null,
+                    nextSixCount = nextSixCount,
+                    usedGoldenDice = usedGoldenDice,
+                    usedDiceStorm = usedDiceStorm,
+                    baseEntrySlotIds = baseEntrySlotIds
+                )
+            }
+        }
+    }
+
+    /**
+     * Thin convenience wrapper delegating to [applyRoll] for two-die rolls.
+     */
+    fun applyTwoDiceRoll(state: GameState, rawDieA: Int, rawDieB: Int): RollOutcome =
+        applyRoll(state, listOf(rawDieA, rawDieB))
+
+    /**
+     * Thin convenience wrapper delegating to [applyRoll] for single-die rolls
+     * (used by bonus rolls and focused single-die board-rule unit tests).
+     */
+    fun applyDiceRoll(state: GameState, rawDiceValue: Int): RollOutcome {
+        val singleContext = if (state.nextRollType == NextRollType.BONUS_SINGLE) {
+            state
+        } else {
+            state.copy(nextRollType = NextRollType.BONUS_SINGLE, isBonusSingleDieRoll = true)
+        }
+        return applyRoll(singleContext, listOf(rawDiceValue))
+    }
+
+    private fun consumeRollCharges(
+        players: List<PlayerState>,
+        activeIndex: Int,
+        usedGoldenDice: Boolean,
+        usedDiceStorm: Boolean
+    ): List<PlayerState> {
+        if (!usedGoldenDice && !usedDiceStorm) return players
+        return players.mapIndexed { idx, p ->
+            if (idx == activeIndex) {
                 p.copy(
                     goldenDiceCharges = if (usedGoldenDice) (p.goldenDiceCharges - 1).coerceAtLeast(0) else p.goldenDiceCharges,
                     diceStormCharges = if (usedDiceStorm) (p.diceStormCharges - 1).coerceAtLeast(0) else p.diceStormCharges
                 )
-            } else {
-                p
-            }
+            } else p
         }
+    }
 
-        // Handle rolling a 6 (Yalla Ludo roll stacking)
-        if (ruleSet.rollStackingEnabled && effectiveRaw == 6 && !usedDiceStorm) {
-            val nextConsecutiveSixes = state.consecutiveSixes + 1
-            if (nextConsecutiveSixes >= ruleSet.maxConsecutiveSixes) {
-                val cancelled = state.copy(
-                    players = playersAfterCharges,
-                    phase = TurnPhase.TURN_CANCELLED_TRIPLE_SIX,
-                    lastDiceValue = 6,
-                    lastRawDiceValue = 6,
-                    lastSecondDiceValue = null,
-                    rolledDice = emptyList(),
-                    remainingDice = emptyList(),
-                    selectedDieValue = null,
-                    earnedBonusRollThisTurn = false,
-                    pendingBonusRolls = 0,
-                    wasDiceDoubled = false,
-                    wasDoubleDiceRoll = false,
-                    wasGoldenDiceRoll = usedGoldenDice,
-                    consecutiveSixes = 0,
-                    legalMoves = emptyList(),
-                    lastEventMessage = "Three 6s — turn lost"
-                )
-                return RollOutcome.TripleSixCancelled(cancelled)
-            }
-
-            val stackedTray = state.rolledDice + 6
-            val stackedState = state.copy(
-                players = playersAfterCharges,
-                phase = TurnPhase.AWAITING_ROLL,
-                lastDiceValue = 6,
-                lastRawDiceValue = 6,
-                lastSecondDiceValue = null,
-                rolledDice = stackedTray,
-                remainingDice = stackedTray,
-                selectedDieValue = null,
-                wasDiceDoubled = false,
-                wasDoubleDiceRoll = false,
-                wasGoldenDiceRoll = usedGoldenDice,
-                consecutiveSixes = nextConsecutiveSixes,
-                legalMoves = emptyList(),
-                lastEventMessage = buildString {
-                    if (usedGoldenDice) append("Golden Dice! ")
-                    append("${active.nickname} rolled 6 (${stackedTray.joinToString(", ")}) — roll again!")
-                }
-            )
-            return RollOutcome.RollAgainStacked(stackedState, 6)
-        }
-
-        // Stack ends with a non-6 (or a Dice Storm doubled value)
-        val finalTray = state.rolledDice + effectiveDice
-        val preMoveState = state.copy(
+    private fun buildTripleSixCancelled(
+        state: GameState,
+        playersAfterCharges: List<PlayerState>,
+        lastDiceValue: Int,
+        lastRawDiceValue: Int,
+        lastSecondDiceValue: Int?,
+        usedGoldenDice: Boolean,
+        usedDiceStorm: Boolean
+    ): RollOutcome.TripleSixCancelled {
+        val cancelled = state.copy(
             players = playersAfterCharges,
-            lastDiceValue = effectiveDice,
-            lastRawDiceValue = effectiveRaw,
-            lastSecondDiceValue = null,
-            rolledDice = finalTray,
-            remainingDice = finalTray,
+            phase = TurnPhase.TURN_CANCELLED_TRIPLE_SIX,
+            lastDiceValue = lastDiceValue,
+            lastRawDiceValue = lastRawDiceValue,
+            lastSecondDiceValue = lastSecondDiceValue,
+            dicePool = emptyList(),
+            rolledDice = emptyList(),
+            remainingDice = emptyList(),
+            selectedDieId = null,
+            selectedDieValue = null,
+            nextRollType = NextRollType.TWO_DICE,
+            isBonusSingleDieRoll = false,
+            pendingSixBonusRoll = false,
+            earnedBonusRollThisTurn = false,
+            pendingBonusRolls = 0,
             wasDiceDoubled = usedDiceStorm,
             wasDoubleDiceRoll = false,
             wasGoldenDiceRoll = usedGoldenDice,
-            consecutiveSixes = 0
+            consecutiveSixes = ruleSet.maxConsecutiveSixes,
+            legalMoves = emptyList(),
+            lastEventMessage = "3 sixes – turn lost!"
+        )
+        return RollOutcome.TripleSixCancelled(cancelled)
+    }
+
+    private fun finalizePoolIntoMovePhase(
+        state: GameState,
+        playersAfterCharges: List<PlayerState>,
+        updatedPool: List<DieSlot>,
+        lastDiceValue: Int,
+        lastRawDiceValue: Int,
+        lastSecondDiceValue: Int?,
+        nextSixCount: Int,
+        usedGoldenDice: Boolean,
+        usedDiceStorm: Boolean,
+        baseEntrySlotIds: Set<Int>
+    ): RollOutcome {
+        val active = playersAfterCharges.getOrNull(state.activePlayerIndex) ?: state.activePlayer
+        val allValues = updatedPool.map { it.value }
+        val unspentSlots = updatedPool.filter { !it.used }
+        val unspentValues = unspentSlots.map { it.value }
+
+        val preMoveState = state.copy(
+            players = playersAfterCharges,
+            lastDiceValue = lastDiceValue,
+            lastRawDiceValue = lastRawDiceValue,
+            lastSecondDiceValue = lastSecondDiceValue,
+            dicePool = updatedPool,
+            rolledDice = allValues,
+            remainingDice = unspentValues,
+            nextRollType = NextRollType.TWO_DICE,
+            isBonusSingleDieRoll = false,
+            pendingSixBonusRoll = false,
+            wasDiceDoubled = state.wasDiceDoubled || usedDiceStorm,
+            wasDoubleDiceRoll = false,
+            wasGoldenDiceRoll = usedGoldenDice,
+            consecutiveSixes = nextSixCount
         )
 
-        val allowDoubledSixBaseEntry = usedDiceStorm && effectiveRaw == 6
-        val legalMoves = computeLegalMovesForDice(
+        val legalMoves = computeLegalMovesForPool(
             state = preMoveState,
-            diceValues = finalTray,
-            allowBaseEntryOverride = allowDoubledSixBaseEntry
+            slots = unspentSlots,
+            baseEntrySlotIds = baseEntrySlotIds
         )
 
         if (legalMoves.isEmpty()) {
+            val controlled = preMoveState.playerByColor(controlledColor(preMoveState))
+            val allRemainingInBase = controlled != null &&
+                controlled.tokens.none { !it.isInBase && !it.isHome } &&
+                controlled.tokens.any { it.isInBase }
+            val diceLabel = allValues.joinToString(" & ")
+            val reasonText = if (allRemainingInBase && allValues.none { it == 6 }) {
+                "No 6!"
+            } else {
+                "No legal moves!"
+            }
             val noMoveState = preMoveState.copy(
                 phase = TurnPhase.NO_LEGAL_MOVES,
+                dicePool = emptyList(),
                 remainingDice = emptyList(),
+                selectedDieId = null,
                 selectedDieValue = null,
                 legalMoves = emptyList(),
                 lastEventMessage = buildString {
-                    append("${active.nickname} rolled ${finalTray.joinToString(" + ")}")
+                    append("${active.nickname} rolled $diceLabel")
                     if (usedDiceStorm) append(" (Dice Storm!)")
-                    append(" — no legal moves")
+                    append(" — $reasonText")
                 }
             )
             return RollOutcome.NoLegalMoves(noMoveState)
         }
 
-        val defaultSelected = legalMoves.first().dieValueUsed
+        val firstMove = legalMoves.firstOrNull()
         val awaitingMoveState = preMoveState.copy(
             phase = TurnPhase.AWAITING_MOVE,
             legalMoves = legalMoves,
-            selectedDieValue = defaultSelected,
+            selectedDieId = firstMove?.dieSlotId,
+            selectedDieValue = firstMove?.dieValueUsed,
             lastEventMessage = buildString {
+                if (usedGoldenDice) append("Golden Dice! ")
                 if (usedDiceStorm) append("Dice Storm! ")
-                append("${active.nickname} rolled ${finalTray.joinToString(", ")}")
+                append("${active.nickname} rolled ${allValues.joinToString(", ")}")
                 if (controlledColor(preMoveState) != active.color) {
                     append(" (moving partner ${controlledColor(preMoveState).displayName})")
                 }
             }
         )
 
-        return if (legalMoves.size == 1 && finalTray.size == 1) {
-            RollOutcome.SingleLegalMove(awaitingMoveState, legalMoves.first())
+        val distinctOutcomeCount = legalMoves.map { m ->
+            Triple(m.color, m.tokenId, Pair(m.toProgress, m.dieValueUsed))
+        }.distinct().size
+
+        return if (distinctOutcomeCount == 1 && firstMove != null && !awaitingMoveState.activePlayer.doubleDiceActive) {
+            RollOutcome.SingleLegalMove(awaitingMoveState, firstMove)
         } else {
             RollOutcome.MultipleLegalMoves(awaitingMoveState, legalMoves)
         }
     }
 
     /**
-     * Computes all distinct legal moves across a list of unspent die values in the roll tray.
+     * Computes all legal moves across each unspent [DieSlot] in [slots], tagging every
+     * [LegalMove] with its owning `slot.id` so spending one die never affects duplicates.
+     */
+    fun computeLegalMovesForPool(
+        state: GameState,
+        slots: List<DieSlot>,
+        allowBaseEntryOverride: Boolean = false,
+        baseEntrySlotIds: Set<Int> = emptySet()
+    ): List<LegalMove> {
+        val unspent = slots.filter { !it.used }
+        if (unspent.isEmpty()) return emptyList()
+        val cache = HashMap<Pair<Int, Boolean>, List<LegalMove>>()
+        val combined = mutableListOf<LegalMove>()
+        for (slot in unspent) {
+            val baseOverride = allowBaseEntryOverride || slot.id in baseEntrySlotIds
+            val cacheKey = slot.value to baseOverride
+            val templateMoves = cache.getOrPut(cacheKey) {
+                computeLegalMoves(
+                    state = state,
+                    diceValue = slot.value,
+                    allowBaseEntryOverride = baseOverride,
+                    dieSlotId = slot.id
+                )
+            }
+            for (move in templateMoves) {
+                combined += if (move.dieSlotId == slot.id) move else move.copy(dieSlotId = slot.id)
+            }
+        }
+        return combined
+    }
+
+    /**
+     * Computes all distinct legal moves across a list of unspent die values (legacy helper).
      */
     fun computeLegalMovesForDice(
         state: GameState,
         diceValues: List<Int>,
-        allowBaseEntryOverride: Boolean = false
+        allowBaseEntryOverride: Boolean = false,
+        baseEntryDiceOverride: Set<Int> = emptySet()
     ): List<LegalMove> {
-        val distinctValues = diceValues.distinct()
-        if (distinctValues.isEmpty()) return emptyList()
-        val combined = mutableListOf<LegalMove>()
-        for (dieVal in distinctValues) {
-            combined += computeLegalMoves(
-                state = state,
-                diceValue = dieVal,
-                allowBaseEntryOverride = allowBaseEntryOverride
-            )
-        }
-        return combined
+        if (diceValues.isEmpty()) return emptyList()
+        val syntheticSlots = diceValues.mapIndexed { idx, value -> DieSlot(id = idx, value = value, used = false) }
+        val baseIds = syntheticSlots.filter { it.value in baseEntryDiceOverride }.map { it.id }.toSet()
+        return computeLegalMovesForPool(
+            state = state,
+            slots = syntheticSlots,
+            allowBaseEntryOverride = allowBaseEntryOverride,
+            baseEntrySlotIds = baseIds
+        )
     }
 
     /**
@@ -271,7 +643,8 @@ class LudoEngine(
     fun computeLegalMoves(
         state: GameState,
         diceValue: Int,
-        allowBaseEntryOverride: Boolean = false
+        allowBaseEntryOverride: Boolean = false,
+        dieSlotId: Int = -1
     ): List<LegalMove> {
         val movingColor = controlledColor(state)
         val player = state.playerByColor(movingColor) ?: return emptyList()
@@ -311,7 +684,7 @@ class LudoEngine(
                 listOf(token.id)
             }
             handledTokenIds += movingIds
-            val primaryTokenId = movingIds.first()
+            val primaryTokenId = movingIds.firstOrNull() ?: token.id
 
             if (token.isInBase) {
                 val canLeave = diceValue in ruleSet.entryRolls || allowBaseEntryOverride
@@ -354,6 +727,7 @@ class LudoEngine(
                     collectedTileId = landing.collectedTile?.id,
                     triggeredBomb = landing.triggeredBomb,
                     dieValueUsed = diceValue,
+                    dieSlotId = dieSlotId,
                     formsBlockade = landing.formsBlockade
                 )
             } else {
@@ -366,7 +740,7 @@ class LudoEngine(
                     opponentBlockades = opponentBlockades
                 ) ?: continue
 
-                val landed = stepPath.last()
+                val landed = stepPath.lastOrNull() ?: continue
                 val landing = evaluateLanding(
                     state = state,
                     movingColor = movingColor,
@@ -401,6 +775,7 @@ class LudoEngine(
                     collectedTileId = landing.collectedTile?.id,
                     triggeredBomb = landing.triggeredBomb,
                     dieValueUsed = diceValue,
+                    dieSlotId = dieSlotId,
                     formsBlockade = landing.formsBlockade
                 )
             }
@@ -726,98 +1101,110 @@ class LudoEngine(
                     eventNote = "${activePlayer.nickname} grabbed a Shield! Protected for 2 turns."
                 }
 
+                PowerUpType.DOUBLE_DICE -> {
+                    updatedPlayers = updatedPlayers.mapIndexed { idx, p ->
+                        if (idx == state.activePlayerIndex) {
+                            p.copy(doubleDiceActive = true)
+                        } else p
+                    }
+                    eventNote = "${activePlayer.nickname} grabbed Double Dice! Tap 2× on any die to double it!"
+                }
+
                 PowerUpType.GOLDEN_DICE -> {
                     updatedPlayers = updatedPlayers.mapIndexed { idx, p ->
                         if (idx == state.activePlayerIndex) {
                             p.copy(goldenDiceCharges = p.goldenDiceCharges + 1)
                         } else p
                     }
-                    eventNote = "${activePlayer.nickname} grabbed Golden Dice! Next roll is a guaranteed 6!"
+                    eventNote = "${activePlayer.nickname} grabbed Golden Dice! Next roll includes a guaranteed 6!"
                 }
 
                 PowerUpType.ROCKET -> {
                     val boostRoll = eventRandom.nextInt(1, 9) // 1..8 inclusive
                     val tempState = state.copy(players = updatedPlayers, powerUpState = updatedPowerUpState)
-                    val movingPlayerNow = tempState.playerByColor(movingColor)!!
-                    val movingTokenNow = movingPlayerNow.tokens.first { it.id == move.tokenId }
-                    val canEnterHome = !ruleSet.requiresCaptureBeforeHomeColumn || movingPlayerNow.hasCapturedOpponent
-                    val rocketRes = applyRocketBoost(
-                        state = tempState,
-                        token = movingTokenNow,
-                        boostSteps = boostRoll,
-                        canEnterHome = canEnterHome,
-                        partnerColor = partnerColor,
-                        activeSafeIndices = activeSafeIndices
-                    )
-                    rocketBoostSteps = rocketRes.actualSteps
-                    actualFinalProgress = rocketRes.finalProgress
-                    actualFinalOuterWrap = rocketRes.finalOuterWrap51
-                    actualReachesHome = actualReachesHome || rocketRes.reachedHome
-                    if (rocketRes.triggeredBomb != null) {
-                        actualTriggeredBomb = rocketRes.triggeredBomb
-                        updatedPowerUpState = updatedPowerUpState.copy(
-                            bombs = updatedPowerUpState.bombs.filterNot { it.id == rocketRes.triggeredBomb.id }
+                    val movingPlayerNow = tempState.playerByColor(movingColor)
+                    val movingTokenNow = movingPlayerNow?.tokens?.firstOrNull { it.id == move.tokenId }
+                    if (movingPlayerNow != null && movingTokenNow != null) {
+                        val canEnterHome = !ruleSet.requiresCaptureBeforeHomeColumn || movingPlayerNow.hasCapturedOpponent
+                        val rocketRes = applyRocketBoost(
+                            state = tempState,
+                            token = movingTokenNow,
+                            boostSteps = boostRoll,
+                            canEnterHome = canEnterHome,
+                            partnerColor = partnerColor,
+                            activeSafeIndices = activeSafeIndices
                         )
-                    }
-                    if (rocketRes.captures.isNotEmpty()) {
-                        totalCaptured += rocketRes.captures.size
-                        actualCapturesList += rocketRes.captures
-                    }
-                    val rocketVictimMap = rocketRes.captures.groupBy({ it.color }, { it.tokenId })
-                    updatedPlayers = updatedPlayers.map { p ->
-                        when {
-                            p.color == movingColor -> {
-                                val nextTokens = p.tokens.map { t ->
-                                    if (t.id == movingTokenNow.id) {
-                                        if (rocketRes.triggeredBomb != null) {
-                                            t.copy(
-                                                progress = Token.BASE_PROGRESS,
-                                                outerWrap51 = false,
-                                                shieldTurnsRemaining = 0,
-                                                jointPartnerId = null
-                                            )
-                                        } else {
-                                            t.copy(
-                                                progress = rocketRes.finalProgress,
-                                                outerWrap51 = rocketRes.finalOuterWrap51,
-                                                jointPartnerId = if (rocketRes.reachedHome) null else t.jointPartnerId
-                                            )
-                                        }
-                                    } else t
-                                }
-                                p.copy(
-                                    tokens = nextTokens,
-                                    hasCapturedOpponent = p.hasCapturedOpponent || rocketRes.captures.isNotEmpty(),
-                                    capturesMade = p.capturesMade + rocketRes.captures.size
-                                )
-                            }
-                            p.color in rocketVictimMap -> {
-                                val victims = rocketVictimMap.getValue(p.color).toSet()
-                                p.copy(
-                                    tokens = p.tokens.map { t ->
-                                        if (t.id in victims) {
-                                            t.copy(
-                                                progress = Token.BASE_PROGRESS,
-                                                outerWrap51 = false,
-                                                shieldTurnsRemaining = 0,
-                                                jointPartnerId = null
-                                            )
+                        rocketBoostSteps = rocketRes.actualSteps
+                        actualFinalProgress = rocketRes.finalProgress
+                        actualFinalOuterWrap = rocketRes.finalOuterWrap51
+                        actualReachesHome = actualReachesHome || rocketRes.reachedHome
+                        if (rocketRes.triggeredBomb != null) {
+                            actualTriggeredBomb = rocketRes.triggeredBomb
+                            updatedPowerUpState = updatedPowerUpState.copy(
+                                bombs = updatedPowerUpState.bombs.filterNot { it.id == rocketRes.triggeredBomb.id }
+                            )
+                        }
+                        if (rocketRes.captures.isNotEmpty()) {
+                            totalCaptured += rocketRes.captures.size
+                            actualCapturesList += rocketRes.captures
+                        }
+                        val rocketVictimMap = rocketRes.captures.groupBy({ it.color }, { it.tokenId })
+                        updatedPlayers = updatedPlayers.map { p ->
+                            when {
+                                p.color == movingColor -> {
+                                    val nextTokens = p.tokens.map { t ->
+                                        if (t.id == movingTokenNow.id) {
+                                            if (rocketRes.triggeredBomb != null) {
+                                                t.copy(
+                                                    progress = Token.BASE_PROGRESS,
+                                                    outerWrap51 = false,
+                                                    shieldTurnsRemaining = 0,
+                                                    jointPartnerId = null
+                                                )
+                                            } else {
+                                                t.copy(
+                                                    progress = rocketRes.finalProgress,
+                                                    outerWrap51 = rocketRes.finalOuterWrap51,
+                                                    jointPartnerId = if (rocketRes.reachedHome) null else t.jointPartnerId
+                                                )
+                                            }
                                         } else t
                                     }
-                                )
+                                    p.copy(
+                                        tokens = nextTokens,
+                                        hasCapturedOpponent = p.hasCapturedOpponent || rocketRes.captures.isNotEmpty(),
+                                        capturesMade = p.capturesMade + rocketRes.captures.size
+                                    )
+                                }
+                                p.color in rocketVictimMap -> {
+                                    val victims = rocketVictimMap.getValue(p.color).toSet()
+                                    p.copy(
+                                        tokens = p.tokens.map { t ->
+                                            if (t.id in victims) {
+                                                t.copy(
+                                                    progress = Token.BASE_PROGRESS,
+                                                    outerWrap51 = false,
+                                                    shieldTurnsRemaining = 0,
+                                                    jointPartnerId = null
+                                                )
+                                            } else t
+                                        }
+                                    )
+                                }
+                                else -> p
                             }
-                            else -> p
                         }
-                    }
-                    eventNote = when {
-                        rocketRes.triggeredBomb != null ->
-                            "Rocket boosted +$rocketBoostSteps into ${rocketRes.triggeredBomb.ownerColor.displayName}'s Bomb Trap!"
-                        rocketRes.reachedHome ->
-                            "Rocket boosted +$rocketBoostSteps straight into Home!"
-                        rocketRes.captures.isNotEmpty() ->
-                            "Rocket boosted +$rocketBoostSteps and captured ${rocketRes.captures.first().color.displayName}!"
-                        else ->
-                            "Rocket launched ${activePlayer.nickname}'s token +$rocketBoostSteps squares!"
+                        val firstRocketVictimName = rocketRes.captures.firstOrNull()?.color?.displayName ?: "opponent"
+                        eventNote = when {
+                            rocketRes.triggeredBomb != null ->
+                                "Rocket boosted +$rocketBoostSteps into ${rocketRes.triggeredBomb.ownerColor.displayName}'s Bomb Trap!"
+                            rocketRes.reachedHome ->
+                                "Rocket boosted +$rocketBoostSteps straight into Home!"
+                            rocketRes.captures.isNotEmpty() ->
+                                "Rocket boosted +$rocketBoostSteps and captured $firstRocketVictimName!"
+                            else ->
+                                "Rocket launched ${activePlayer.nickname}'s token +$rocketBoostSteps squares!"
+                        }
                     }
                 }
 
@@ -876,7 +1263,17 @@ class LudoEngine(
         val nextPendingBonusRolls = state.pendingBonusRolls + bonusRollsAdded
         val nextEarnedBonusRoll = state.earnedBonusRollThisTurn || nextPendingBonusRolls > 0
 
-        val remainingAfterMove = removeOneOccurrence(state.remainingDice, move.dieValueUsed)
+        val poolBeforeMove = state.effectiveDicePool()
+        val spentSlotId = when {
+            move.dieSlotId >= 0 && poolBeforeMove.any { it.id == move.dieSlotId && !it.used } -> move.dieSlotId
+            else -> poolBeforeMove.firstOrNull { !it.used && it.value == move.dieValueUsed }?.id ?: -1
+        }
+        val poolAfterMove = if (spentSlotId >= 0) {
+            poolBeforeMove.map { slot -> if (slot.id == spentSlotId) slot.copy(used = true) else slot }
+        } else {
+            poolBeforeMove
+        }
+        val remainingAfterMove = poolAfterMove.filter { !it.used }.map { it.value }
 
         val resolvedMove = move.copy(
             toProgress = actualFinalProgress,
@@ -896,8 +1293,12 @@ class LudoEngine(
                 players = updatedPlayers,
                 powerUpState = updatedPowerUpState.copy(pendingBombPlacement = null),
                 phase = TurnPhase.MATCH_FINISHED,
+                dicePool = emptyList(),
                 remainingDice = emptyList(),
+                selectedDieId = null,
                 selectedDieValue = null,
+                nextRollType = NextRollType.TWO_DICE,
+                isBonusSingleDieRoll = false,
                 earnedBonusRollThisTurn = false,
                 pendingBonusRolls = 0,
                 legalMoves = emptyList(),
@@ -926,7 +1327,9 @@ class LudoEngine(
                 players = updatedPlayers,
                 powerUpState = updatedPowerUpState,
                 phase = TurnPhase.AWAITING_BOMB_PLACEMENT,
+                dicePool = poolAfterMove,
                 remainingDice = remainingAfterMove,
+                selectedDieId = null,
                 selectedDieValue = null,
                 earnedBonusRollThisTurn = nextEarnedBonusRoll,
                 pendingBonusRolls = nextPendingBonusRolls,
@@ -962,6 +1365,7 @@ class LudoEngine(
         val intermediate = state.copy(
             players = updatedPlayers,
             powerUpState = updatedPowerUpState,
+            dicePool = poolAfterMove,
             remainingDice = remainingAfterMove,
             earnedBonusRollThisTurn = nextEarnedBonusRoll,
             pendingBonusRolls = nextPendingBonusRolls,
@@ -1054,21 +1458,25 @@ class LudoEngine(
             ruleSet = ruleSet
         )
 
-        // 1. Check remaining unspent dice in the roll tray
-        if (state.remainingDice.isNotEmpty() && activeStillEligible) {
-            val nextLegalMoves = computeLegalMovesForDice(state, state.remainingDice)
-            if (nextLegalMoves.isNotEmpty()) {
-                val nextSelected = nextLegalMoves.first().dieValueUsed
+        // 1. Check remaining unspent dice in the dice pool
+        val unspentSlots = state.unspentDiceSlots()
+        if (unspentSlots.isNotEmpty() && activeStillEligible) {
+            val nextLegalMoves = computeLegalMovesForPool(state, unspentSlots)
+            val firstNextMove = nextLegalMoves.firstOrNull()
+            if (firstNextMove != null) {
+                val nextSelectedId = firstNextMove.dieSlotId.takeIf { it >= 0 }
+                val nextSelectedVal = firstNextMove.dieValueUsed
                 val continueState = state.copy(
                     phase = TurnPhase.AWAITING_MOVE,
                     legalMoves = nextLegalMoves,
-                    selectedDieValue = nextSelected,
+                    selectedDieId = nextSelectedId,
+                    selectedDieValue = nextSelectedVal,
                     lastEventMessage = buildString {
                         if (customNote.isNotBlank()) {
                             append(customNote)
                             append(" • ")
                         }
-                        append("Spend remaining: ${state.remainingDice.joinToString(", ")}")
+                        append("Spend remaining: ${unspentSlots.joinToString(", ") { it.value.toString() }}")
                     }
                 )
                 return MoveOutcome(
@@ -1085,24 +1493,49 @@ class LudoEngine(
             }
         }
 
-        // 2. Tray fully spent (or leftover dice have no legal moves -> auto-discarded).
-        //    Check pending bonus rolls (granted AFTER the tray is fully spent!).
-        if (state.pendingBonusRolls > 0 && activeStillEligible) {
+        // 2. All playable dice spent (any unplayable leftover die is skipped automatically).
+        //    Check pending post-move bonus roll (from capture or reaching Home) -> ONE single-die roll!
+        val hasSixBonus = state.pendingSixBonusRoll
+        val hasOtherBonus = state.pendingBonusRolls > 0
+        if ((hasSixBonus || hasOtherBonus) && activeStillEligible) {
+            val nextPendingBonusRolls = if (hasSixBonus) {
+                state.pendingBonusRolls
+            } else {
+                (state.pendingBonusRolls - 1).coerceAtLeast(0)
+            }
+            val skippedNote = if (unspentSlots.isNotEmpty()) {
+                "Skipped ${unspentSlots.joinToString(", ") { it.value.toString() }} (no move)"
+            } else {
+                ""
+            }
             val bonusState = state.copy(
                 phase = TurnPhase.AWAITING_ROLL,
+                dicePool = emptyList(),
                 rolledDice = emptyList(),
                 remainingDice = emptyList(),
+                selectedDieId = null,
                 selectedDieValue = null,
+                lastSecondDiceValue = null,
                 legalMoves = emptyList(),
-                consecutiveSixes = 0,
-                pendingBonusRolls = (state.pendingBonusRolls - 1).coerceAtLeast(0),
-                earnedBonusRollThisTurn = state.pendingBonusRolls > 1,
+                nextRollType = NextRollType.BONUS_SINGLE,
+                isBonusSingleDieRoll = true,
+                pendingSixBonusRoll = false,
+                consecutiveSixes = state.consecutiveSixes,
+                pendingBonusRolls = nextPendingBonusRolls,
+                earnedBonusRollThisTurn = nextPendingBonusRolls > 0,
+                wasDoubleDiceRoll = false,
+                wasDiceDoubled = false,
+                wasGoldenDiceRoll = false,
                 lastEventMessage = buildString {
                     if (customNote.isNotBlank()) {
                         append(customNote)
                         append(" • ")
                     }
-                    append("Bonus roll!")
+                    if (skippedNote.isNotBlank()) {
+                        append(skippedNote)
+                        append(" • ")
+                    }
+                    append("Bonus roll! (1 die)")
                 }
             )
             return MoveOutcome(
@@ -1118,16 +1551,25 @@ class LudoEngine(
             )
         }
 
-        // 3. Turn ends: advance to next eligible player
+        // 3. Turn ends: advance to next eligible player and reset ALL roll state to TWO_DICE
         val (advancedState, chaosEvent, eliminated) = advanceTurnInternal(
             state = state.copy(
+                dicePool = emptyList(),
                 rolledDice = emptyList(),
                 remainingDice = emptyList(),
+                selectedDieId = null,
                 selectedDieValue = null,
+                lastSecondDiceValue = null,
                 legalMoves = emptyList(),
+                nextRollType = NextRollType.TWO_DICE,
+                isBonusSingleDieRoll = false,
+                pendingSixBonusRoll = false,
                 consecutiveSixes = 0,
                 pendingBonusRolls = 0,
-                earnedBonusRollThisTurn = false
+                earnedBonusRollThisTurn = false,
+                wasDoubleDiceRoll = false,
+                wasDiceDoubled = false,
+                wasGoldenDiceRoll = false
             ),
             eventPrefix = customNote
         )
@@ -1148,19 +1590,67 @@ class LudoEngine(
     }
 
     /**
-     * Advances from NO_LEGAL_MOVES or TURN_CANCELLED_TRIPLE_SIX to the next eligible player.
+     * Advances from NO_LEGAL_MOVES or TURN_CANCELLED_TRIPLE_SIX.
+     * If NO_LEGAL_MOVES still had a pending bonus roll, grants one single-die roll while preserving
+     * [GameState.consecutiveSixes]; otherwise advances turn and resets ALL roll state to [NextRollType.TWO_DICE].
      */
     fun advanceTurnAfterSkip(state: GameState): GameState {
         if (state.isMatchFinished) return state
-        val (advanced, _, _) = advanceTurnInternal(
-            state = state.copy(
+
+        val activeStillEligible = TurnManager.isPlayerEligibleForTurns(
+            players = state.players,
+            index = state.activePlayerIndex,
+            finishOrder = state.finishOrder,
+            ruleSet = ruleSet
+        )
+        if (state.phase == TurnPhase.NO_LEGAL_MOVES &&
+            activeStillEligible &&
+            (state.pendingSixBonusRoll || state.pendingBonusRolls > 0)
+        ) {
+            val nextPendingBonusRolls = if (state.pendingSixBonusRoll) {
+                state.pendingBonusRolls
+            } else {
+                (state.pendingBonusRolls - 1).coerceAtLeast(0)
+            }
+            return state.copy(
+                phase = TurnPhase.AWAITING_ROLL,
+                dicePool = emptyList(),
                 rolledDice = emptyList(),
                 remainingDice = emptyList(),
+                selectedDieId = null,
                 selectedDieValue = null,
+                lastSecondDiceValue = null,
                 legalMoves = emptyList(),
+                nextRollType = NextRollType.BONUS_SINGLE,
+                isBonusSingleDieRoll = true,
+                pendingSixBonusRoll = false,
+                pendingBonusRolls = nextPendingBonusRolls,
+                earnedBonusRollThisTurn = nextPendingBonusRolls > 0,
+                wasDoubleDiceRoll = false,
+                wasDiceDoubled = false,
+                wasGoldenDiceRoll = false,
+                lastEventMessage = "${state.activePlayer.nickname} gets a bonus roll! (1 die)"
+            )
+        }
+
+        val (advanced, _, _) = advanceTurnInternal(
+            state = state.copy(
+                dicePool = emptyList(),
+                rolledDice = emptyList(),
+                remainingDice = emptyList(),
+                selectedDieId = null,
+                selectedDieValue = null,
+                lastSecondDiceValue = null,
+                legalMoves = emptyList(),
+                nextRollType = NextRollType.TWO_DICE,
+                isBonusSingleDieRoll = false,
+                pendingSixBonusRoll = false,
                 consecutiveSixes = 0,
                 pendingBonusRolls = 0,
                 earnedBonusRollThisTurn = false,
+                wasDoubleDiceRoll = false,
+                wasDiceDoubled = false,
+                wasGoldenDiceRoll = false,
                 powerUpState = state.powerUpState.copy(pendingBombPlacement = null)
             ),
             eventPrefix = state.lastEventMessage
@@ -1633,6 +2123,22 @@ class LudoEngine(
             players = playersAfterShieldTick,
             activePlayerIndex = nextIdx,
             phase = TurnPhase.AWAITING_ROLL,
+            dicePool = emptyList(),
+            rolledDice = emptyList(),
+            remainingDice = emptyList(),
+            selectedDieId = null,
+            selectedDieValue = null,
+            lastSecondDiceValue = null,
+            legalMoves = emptyList(),
+            nextRollType = NextRollType.TWO_DICE,
+            isBonusSingleDieRoll = false,
+            pendingSixBonusRoll = false,
+            consecutiveSixes = 0,
+            pendingBonusRolls = 0,
+            earnedBonusRollThisTurn = false,
+            wasDoubleDiceRoll = false,
+            wasDiceDoubled = false,
+            wasGoldenDiceRoll = false,
             turnNumber = state.turnNumber + 1,
             fullRoundsCompleted = nextFullRounds
         )
@@ -1647,9 +2153,10 @@ class LudoEngine(
             }
 
             // 2. Chaos Mode: tick active Chaos effects & trigger a new event every 3 full rounds
-            if (ruleSet.chaosEventsEveryNRounds != null) {
+            val chaosInterval = ruleSet.chaosEventsEveryNRounds
+            if (chaosInterval != null && chaosInterval > 0) {
                 working = tickChaosRoundTimers(working)
-                if (nextFullRounds > 0 && nextFullRounds % ruleSet.chaosEventsEveryNRounds!! == 0) {
+                if (nextFullRounds > 0 && nextFullRounds % chaosInterval == 0) {
                     val (chaosUpdated, event) = triggerRandomChaosEvent(working)
                     working = chaosUpdated
                     triggeredChaos = event
@@ -1657,9 +2164,10 @@ class LudoEngine(
             }
 
             // 3. Elimination Mode: every 5 full rounds knock out lowest-progress active player
-            if (ruleSet.eliminationEveryNRounds != null &&
+            val elimInterval = ruleSet.eliminationEveryNRounds
+            if (elimInterval != null && elimInterval > 0 &&
                 nextFullRounds > 0 &&
-                nextFullRounds % ruleSet.eliminationEveryNRounds!! == 0
+                nextFullRounds % elimInterval == 0
             ) {
                 val (elimUpdated, elim) = runEliminationRound(working)
                 working = elimUpdated
@@ -2017,6 +2525,12 @@ class LudoEngine(
         return list.filterIndexed { i, _ -> i != idx }
     }
 
+    private fun replaceOneOccurrence(list: List<Int>, oldValue: Int, newValue: Int): List<Int> {
+        val idx = list.indexOf(oldValue)
+        if (idx < 0) return list
+        return list.mapIndexed { i, v -> if (i == idx) newValue else v }
+    }
+
     private fun buildStartMessage(
         mode: GameModeId,
         format: MatchFormat,
@@ -2028,26 +2542,180 @@ class LudoEngine(
         move: LegalMove,
         unlockedMasterHome: Boolean,
         newlyFinishedRank: Int?
-    ): String = when {
-        newlyFinishedRank != null -> "$activeName finished #$newlyFinishedRank!"
-        unlockedMasterHome -> "$activeName captured & unlocked Home Column!"
-        move.arrowToTrackIndex != null && move.capturedTokens.isNotEmpty() ->
-            "$activeName shot an Arrow & captured ${move.capturedTokens.first().color.displayName}!"
-        move.arrowToTrackIndex != null ->
-            "$activeName rode an Arrow shortcut ahead!"
-        move.capturedTokens.size > 1 ->
-            "$activeName captured ${move.capturedTokens.size} tokens!"
-        move.capturedTokens.size == 1 ->
-            "$activeName captured ${move.capturedTokens.first().color.displayName}!"
-        move.reachesHome ->
-            if (move.isJointMove) "$activeName brought a Joint Token Home!" else "$activeName brought a token Home!"
-        move.formsBlockade ->
-            "$activeName formed a Blockade!"
-        move.leavesBase ->
-            "$activeName entered the track!"
-        move.isJointMove ->
-            "$activeName moved Joint Token ${move.dieValueUsed}"
-        else ->
-            "$activeName moved ${move.dieValueUsed}"
+    ): String {
+        val firstVictimName = move.capturedTokens.firstOrNull()?.color?.displayName ?: "opponent"
+        return when {
+            newlyFinishedRank != null -> "$activeName finished #$newlyFinishedRank!"
+            unlockedMasterHome -> "$activeName captured & unlocked Home Column!"
+            move.arrowToTrackIndex != null && move.capturedTokens.isNotEmpty() ->
+                "$activeName shot an Arrow & captured $firstVictimName!"
+            move.arrowToTrackIndex != null ->
+                "$activeName rode an Arrow shortcut ahead!"
+            move.capturedTokens.size > 1 ->
+                "$activeName captured ${move.capturedTokens.size} tokens!"
+            move.capturedTokens.size == 1 ->
+                "$activeName captured $firstVictimName!"
+            move.reachesHome ->
+                if (move.isJointMove) "$activeName brought a Joint Token Home!" else "$activeName brought a token Home!"
+            move.formsBlockade ->
+                "$activeName formed a Blockade!"
+            move.leavesBase ->
+                "$activeName entered the track!"
+            move.isJointMove ->
+                "$activeName moved Joint Token ${move.dieValueUsed}"
+            else ->
+                "$activeName moved ${move.dieValueUsed}"
+        }
+    }
+
+    /**
+     * Validates and repairs a loaded/deserialized [GameState] so a crashed or outdated save can
+     * never leave the game stuck in single-die mode, with mismatched dicePool/remainingDice,
+     * with stale legalMoves, or frozen on a transient phase.
+     */
+    fun validateAndRepairState(state: GameState): GameState {
+        if (state.players.isEmpty() || state.isMatchFinished) return state
+
+        val clampedIdx = state.activePlayerIndex.coerceIn(0, state.players.lastIndex)
+        val safeActiveIdx = if (TurnManager.isPlayerEligibleForTurns(
+                players = state.players,
+                index = clampedIdx,
+                finishOrder = state.finishOrder,
+                ruleSet = ruleSet
+            )
+        ) {
+            clampedIdx
+        } else {
+            TurnManager.nextEligiblePlayerIndex(
+                players = state.players,
+                currentIndex = clampedIdx,
+                finishOrder = state.finishOrder,
+                ruleSet = ruleSet
+            )
+        }
+
+        // Normalize dicePool with unique IDs and valid values (1..12)
+        val rawPool = when {
+            state.dicePool.isNotEmpty() -> state.dicePool
+            state.remainingDice.isNotEmpty() -> state.remainingDice.mapIndexed { idx, value ->
+                DieSlot(id = idx, value = value, used = false)
+            }
+            else -> emptyList()
+        }
+        val normalizedPool = rawPool
+            .filter { it.value in 1..12 }
+            .mapIndexed { idx, slot ->
+                val validId = if (slot.id >= 0) slot.id else idx
+                slot.copy(id = validId)
+            }
+            .let { list ->
+                if (list.map { it.id }.distinct().size == list.size) {
+                    list
+                } else {
+                    list.mapIndexed { idx, slot -> slot.copy(id = idx) }
+                }
+            }
+
+        val base = state.copy(
+            activePlayerIndex = safeActiveIdx,
+            dicePool = normalizedPool,
+            rolledDice = normalizedPool.map { it.value },
+            remainingDice = normalizedPool.filter { !it.used }.map { it.value }
+        )
+
+        fun resetToFreshTwoDiceRoll(source: GameState): GameState = source.copy(
+            phase = TurnPhase.AWAITING_ROLL,
+            dicePool = emptyList(),
+            rolledDice = emptyList(),
+            remainingDice = emptyList(),
+            selectedDieId = null,
+            selectedDieValue = null,
+            lastSecondDiceValue = null,
+            legalMoves = emptyList(),
+            nextRollType = NextRollType.TWO_DICE,
+            isBonusSingleDieRoll = false,
+            pendingSixBonusRoll = false,
+            consecutiveSixes = 0,
+            pendingBonusRolls = 0,
+            earnedBonusRollThisTurn = false,
+            wasDoubleDiceRoll = false,
+            wasDiceDoubled = false,
+            wasGoldenDiceRoll = false,
+            powerUpState = source.powerUpState.copy(pendingBombPlacement = null)
+        )
+
+        return when (base.phase) {
+            TurnPhase.AWAITING_ROLL -> {
+                val validSixCount = base.consecutiveSixes.coerceIn(0, ruleSet.maxConsecutiveSixes)
+                val isGenuineMidTurnBonus =
+                    validSixCount < ruleSet.maxConsecutiveSixes &&
+                        (base.nextRollType == NextRollType.BONUS_SINGLE || base.isBonusSingleDieRoll) &&
+                        (base.pendingSixBonusRoll || base.pendingBonusRolls > 0 || normalizedPool.isNotEmpty())
+
+                if (isGenuineMidTurnBonus) {
+                    base.copy(
+                        nextRollType = NextRollType.BONUS_SINGLE,
+                        isBonusSingleDieRoll = true,
+                        selectedDieId = null,
+                        selectedDieValue = null,
+                        legalMoves = emptyList(),
+                        consecutiveSixes = validSixCount
+                    )
+                } else {
+                    resetToFreshTwoDiceRoll(base)
+                }
+            }
+
+            TurnPhase.AWAITING_MOVE -> {
+                val unspent = base.unspentDiceSlots()
+                if (unspent.isEmpty()) {
+                    return if (base.pendingBonusRolls > 0 || base.pendingSixBonusRoll) {
+                        base.copy(
+                            phase = TurnPhase.AWAITING_ROLL,
+                            dicePool = emptyList(),
+                            rolledDice = emptyList(),
+                            remainingDice = emptyList(),
+                            selectedDieId = null,
+                            selectedDieValue = null,
+                            legalMoves = emptyList(),
+                            nextRollType = NextRollType.BONUS_SINGLE,
+                            isBonusSingleDieRoll = true
+                        )
+                    } else {
+                        resetToFreshTwoDiceRoll(base)
+                    }
+                }
+                val recomputedMoves = computeLegalMovesForPool(base, unspent)
+                val firstMove = recomputedMoves.firstOrNull()
+                if (firstMove == null) {
+                    return advanceTurnAfterSkip(base.copy(phase = TurnPhase.NO_LEGAL_MOVES))
+                }
+                val validSelectedId = base.selectedDieId?.takeIf { selId ->
+                    recomputedMoves.any { it.dieSlotId == selId }
+                } ?: firstMove.dieSlotId.takeIf { it >= 0 }
+                val validSelectedVal = unspent.firstOrNull { it.id == validSelectedId }?.value
+                    ?: firstMove.dieValueUsed
+                base.copy(
+                    legalMoves = recomputedMoves,
+                    selectedDieId = validSelectedId,
+                    selectedDieValue = validSelectedVal,
+                    nextRollType = NextRollType.TWO_DICE,
+                    isBonusSingleDieRoll = false
+                )
+            }
+
+            TurnPhase.NO_LEGAL_MOVES,
+            TurnPhase.TURN_CANCELLED_TRIPLE_SIX -> advanceTurnAfterSkip(base)
+
+            TurnPhase.AWAITING_BOMB_PLACEMENT -> {
+                if (base.powerUpState.pendingBombPlacement != null) {
+                    base
+                } else {
+                    resetToFreshTwoDiceRoll(base)
+                }
+            }
+
+            TurnPhase.MATCH_FINISHED -> base
+        }
     }
 }

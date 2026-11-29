@@ -47,12 +47,18 @@ object MatchSeatPlanner {
         return buildMatchSetupsInternal(seats, count, isTeam = false)
     }
 
+    fun colorsForPlayerCount(playerCount: Int): List<PlayerColor> = when (playerCount.coerceIn(2, 4)) {
+        2 -> listOf(PlayerColor.RED, PlayerColor.YELLOW)
+        3 -> listOf(PlayerColor.RED, PlayerColor.GREEN, PlayerColor.YELLOW)
+        else -> listOf(PlayerColor.RED, PlayerColor.GREEN, PlayerColor.YELLOW, PlayerColor.BLUE)
+    }
+
     private fun buildMatchSetupsInternal(
         seats: List<SeatConfig>,
         desiredCount: Int,
         isTeam: Boolean
     ): List<PlayerSetup> {
-        require(seats.size == 4) { "Expected 4 seats" }
+        require(seats.size in 2..4) { "Expected 2 to 4 seats" }
         val clampedCount = desiredCount.coerceIn(2, 4)
 
         val nonEmpty = seats.filter { it.occupancy != SeatOccupancy.EMPTY }.toMutableList()

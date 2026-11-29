@@ -83,7 +83,8 @@ class OnlineMultiplayerUnitTest {
         assertEquals(GameModeId.TIMED to null, GameModeId.fromLegacyName("TIMED"))
         assertEquals(GameModeId.CHAOS to null, GameModeId.fromLegacyName("CHAOS"))
         assertEquals(GameModeId.ELIMINATION to null, GameModeId.fromLegacyName("ELIMINATION"))
-        assertEquals(PowerUpType.GOLDEN_DICE, PowerUpType.fromLegacyName("DOUBLE_DICE"))
+        assertEquals(PowerUpType.DOUBLE_DICE, PowerUpType.fromLegacyName("DOUBLE_DICE"))
+        assertEquals(MatchFormat.THREE_PLAYERS, MatchFormat.fromRaw("THREE_PLAYERS"))
     }
 
     @Test

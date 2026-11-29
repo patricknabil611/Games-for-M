@@ -148,12 +148,60 @@ class PowerUpModeTest {
         val y1 = engine.applyDiceRoll(state, 1) as RollOutcome.SingleLegalMove
         state = engine.applyMove(y1.state, y1.move).state
 
-        // Red rolls raw 2 -> Golden Dice forces it to 6 (stacks into tray!)
-        val goldenRoll = engine.applyDiceRoll(state, 2)
-        assertTrue("Golden Dice must force roll to 6 and stack", goldenRoll is RollOutcome.RollAgainStacked)
-        assertEquals(6, goldenRoll.state.lastDiceValue)
+        // Red rolls raw (2, 3) -> Golden Dice forces first die to 6, giving [6, 3] and granting bonus single die!
+        val goldenRoll = engine.applyRoll(state, listOf(2, 3))
+        assertTrue("Golden Dice 6 must grant bonus single die", goldenRoll is RollOutcome.RollAgainStacked)
+        assertEquals(listOf(6, 3), goldenRoll.state.rolledDice)
         assertTrue(goldenRoll.state.wasGoldenDiceRoll)
+        assertEquals(NextRollType.BONUS_SINGLE, goldenRoll.state.nextRollType)
         assertEquals(0, goldenRoll.state.playerByColor(PlayerColor.RED)!!.goldenDiceCharges)
+
+        // Bonus die = 4 -> enters AWAITING_MOVE with [6, 3, 4]
+        val afterBonus = engine.applyRoll(goldenRoll.state, listOf(4))
+        assertTrue(afterBonus is RollOutcome.MultipleLegalMoves)
+        assertEquals(listOf(6, 3, 4), afterBonus.state.remainingDice)
+    }
+
+    @Test
+    fun doubleDicePowerUpDoublesOneChosenDieAndBotUsesIt() {
+        val engine = LudoEngine(magicRules, eventRandom = Random(31))
+        val brain = LudoBotBrain(Random(31))
+        var state = engine.createGame(twoPlayers(), GameModeId.MAGIC, MatchFormat.ONE_VS_ONE)
+
+        // RED token 0 at progress 1, Double Dice tile at track 4
+        state = state.copy(
+            players = state.players.map { p ->
+                p.copy(tokens = p.tokens.map { if (it.id == 0) it.copy(progress = 1) else it })
+            },
+            powerUpState = PowerUpState(
+                tiles = listOf(PowerUpTile(id = 1, trackIndex = 4, type = PowerUpType.DOUBLE_DICE)),
+                nextEntityId = 2
+            )
+        )
+
+        // RED lands on Double Dice tile -> doubleDiceActive becomes true for next roll
+        val r1 = engine.applyDiceRoll(state, 3) as RollOutcome.SingleLegalMove
+        state = engine.applyMove(r1.state, r1.move).state
+        assertTrue(state.playerByColor(PlayerColor.RED)!!.doubleDiceActive)
+
+        // Yellow takes a turn
+        val y1 = engine.applyDiceRoll(state, 1) as RollOutcome.SingleLegalMove
+        state = engine.applyMove(y1.state, y1.move).state
+
+        // Red rolls two dice (4, 2) -> can double 4 into 8!
+        val rolled = engine.applyTwoDiceRoll(state, 4, 2)
+        val rolledState = rolled.state
+        assertTrue(engine.canDoubleDie(rolledState, 4))
+        assertTrue(engine.canDoubleDie(rolledState, 2))
+
+        val botChoice = brain.chooseDoubleDiceTarget(rolledState, engine, BotDifficulty.HARD)
+        assertNotNull(botChoice)
+
+        val doubled = engine.applyDoubleDiceToDie(rolledState, 4)
+        assertFalse(doubled.playerByColor(PlayerColor.RED)!!.doubleDiceActive)
+        assertEquals(listOf(8, 2), doubled.remainingDice)
+        assertEquals(8, doubled.selectedDieValue)
+        assertTrue(doubled.legalMoves.any { it.dieValueUsed == 8 && it.toProgress == 12 })
     }
 
     @Test

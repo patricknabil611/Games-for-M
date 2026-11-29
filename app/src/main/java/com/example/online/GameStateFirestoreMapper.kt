@@ -4,11 +4,12 @@ import com.example.engine.BombTrap
 import com.example.engine.BotDifficulty
 import com.example.engine.ChaosEventType
 import com.example.engine.ChaosState
+import com.example.engine.DieSlot
 import com.example.engine.GameModeId
 import com.example.engine.GameState
-import com.example.engine.LegalMove
 import com.example.engine.LudoEngine
 import com.example.engine.MatchFormat
+import com.example.engine.NextRollType
 import com.example.engine.PendingBombPlacement
 import com.example.engine.PendingPowerUpRespawn
 import com.example.engine.PlayerColor
@@ -53,6 +54,16 @@ object GameStateFirestoreMapper {
             "powerUpState" to powerUpToMap(state.powerUpState),
             "rolledDice" to state.rolledDice,
             "remainingDice" to state.remainingDice,
+            "dicePool" to state.dicePool.map { slot ->
+                mapOf(
+                    "id" to slot.id,
+                    "value" to slot.value,
+                    "used" to slot.used
+                )
+            },
+            "nextRollType" to state.nextRollType.name,
+            "isBonusSingleDieRoll" to state.isBonusSingleDieRoll,
+            "pendingSixBonusRoll" to state.pendingSixBonusRoll,
             "earnedBonusRollThisTurn" to state.earnedBonusRollThisTurn,
             "pendingBonusRolls" to state.pendingBonusRolls,
             "lastHomeUnlockEventId" to state.lastHomeUnlockEventId
@@ -61,6 +72,7 @@ object GameStateFirestoreMapper {
         state.lastRawDiceValue?.let { map["lastRawDiceValue"] = it }
         state.lastSecondDiceValue?.let { map["lastSecondDiceValue"] = it }
         state.selectedDieValue?.let { map["selectedDieValue"] = it }
+        state.selectedDieId?.let { map["selectedDieId"] = it }
         state.winningTeamLabel?.let { map["winningTeamLabel"] = it }
         state.lastHomeUnlockedColor?.let { map["lastHomeUnlockedColor"] = it.name }
         return map
@@ -98,7 +110,20 @@ object GameStateFirestoreMapper {
             .mapNotNull { (it as? Number)?.toInt() }
         val remainingDice = (raw["remainingDice"] as? List<*>).orEmpty()
             .mapNotNull { (it as? Number)?.toInt() }
+        val dicePool = (raw["dicePool"] as? List<*>).orEmpty().mapIndexedNotNull { idx, item ->
+            val m = item as? Map<*, *> ?: return@mapIndexedNotNull null
+            val id = (m["id"] as? Number)?.toInt() ?: idx
+            val value = (m["value"] as? Number)?.toInt() ?: return@mapIndexedNotNull null
+            val used = (m["used"] as? Boolean) ?: false
+            DieSlot(id = id, value = value, used = used)
+        }
         val selectedDieValue = (raw["selectedDieValue"] as? Number)?.toInt()
+        val selectedDieId = (raw["selectedDieId"] as? Number)?.toInt()
+        val isBonusSingleDieRoll = (raw["isBonusSingleDieRoll"] as? Boolean) ?: false
+        val nextRollType = NextRollType.entries.firstOrNull {
+            it.name == raw["nextRollType"] as? String
+        } ?: if (isBonusSingleDieRoll) NextRollType.BONUS_SINGLE else NextRollType.TWO_DICE
+        val pendingSixBonusRoll = (raw["pendingSixBonusRoll"] as? Boolean) ?: false
         val earnedBonusRoll = (raw["earnedBonusRollThisTurn"] as? Boolean) ?: false
         val pendingBonusRolls = (raw["pendingBonusRolls"] as? Number)?.toInt()
             ?: if (earnedBonusRoll) 1 else 0
@@ -119,7 +144,12 @@ object GameStateFirestoreMapper {
             lastSecondDiceValue = lastSecondDice,
             rolledDice = rolledDice,
             remainingDice = remainingDice,
+            dicePool = dicePool,
             selectedDieValue = selectedDieValue,
+            selectedDieId = selectedDieId,
+            nextRollType = nextRollType,
+            isBonusSingleDieRoll = nextRollType == NextRollType.BONUS_SINGLE,
+            pendingSixBonusRoll = pendingSixBonusRoll,
             earnedBonusRollThisTurn = earnedBonusRoll,
             pendingBonusRolls = pendingBonusRolls,
             wasDiceDoubled = (raw["wasDiceDoubled"] as? Boolean) ?: false,
@@ -141,36 +171,9 @@ object GameStateFirestoreMapper {
             lastHomeUnlockEventId = lastHomeUnlockEventId
         )
 
-        // Recompute authoritative legal moves deterministically when awaiting a move
-        val computedMoves: List<LegalMove> = if (phase == TurnPhase.AWAITING_MOVE) {
-            val engine = LudoEngine(RuleSetRegistry.forMode(mode, matchFormat))
-            val allowBaseOverride = baseState.wasDiceDoubled && lastRawDice == 6
-            when {
-                remainingDice.isNotEmpty() ->
-                    engine.computeLegalMovesForDice(baseState, remainingDice, allowBaseEntryOverride = allowBaseOverride)
-                lastDice != null ->
-                    engine.computeLegalMoves(baseState, lastDice, allowBaseEntryOverride = allowBaseOverride)
-                else -> emptyList()
-            }
-        } else {
-            emptyList()
-        }
-
-        val resolvedSelectedDie = if (computedMoves.isNotEmpty()) {
-            val playable = computedMoves.map { it.dieValueUsed }.toSet()
-            if (selectedDieValue != null && selectedDieValue in playable) {
-                selectedDieValue
-            } else {
-                computedMoves.first().dieValueUsed
-            }
-        } else {
-            null
-        }
-
-        return baseState.copy(
-            legalMoves = computedMoves,
-            selectedDieValue = resolvedSelectedDie
-        )
+        // Validate, repair any inconsistent/corrupt turn state, and deterministically recompute legal moves.
+        val engine = LudoEngine(RuleSetRegistry.forMode(mode, matchFormat))
+        return engine.validateAndRepairState(baseState)
     }
 
     private fun playerToMap(player: PlayerState): Map<String, Any> = mapOf(

@@ -52,10 +52,18 @@ class TokenMoveOptionResolverTest {
                 if (player.color == PlayerColor.RED) player.copy(tokens = redTokens) else player
             }
         )
-        for (die in tray) {
-            state = engine.applyDiceRoll(state, die).state
-        }
-        return state
+        val pool = tray.mapIndexed { idx, value -> com.example.engine.DieSlot(id = idx, value = value, used = false) }
+        val legalMoves = engine.computeLegalMovesForPool(state, pool)
+        val firstMove = legalMoves.firstOrNull()
+        return state.copy(
+            phase = if (legalMoves.isNotEmpty()) TurnPhase.AWAITING_MOVE else TurnPhase.NO_LEGAL_MOVES,
+            dicePool = pool,
+            rolledDice = tray,
+            remainingDice = tray,
+            selectedDieId = firstMove?.dieSlotId,
+            selectedDieValue = firstMove?.dieValueUsed,
+            legalMoves = legalMoves
+        )
     }
 
     @Test
@@ -113,7 +121,7 @@ class TokenMoveOptionResolverTest {
 
         val options = TokenMoveOptionResolver.optionsForToken(state, TokenRef(PlayerColor.RED, 0))
         val totals = options.map { it.totalSteps }
-        assertEquals(listOf(6, 3), totals)
+        assertEquals(setOf(6, 3), totals.toSet())
         assertTrue(options.none { it.isCombined })
     }
 

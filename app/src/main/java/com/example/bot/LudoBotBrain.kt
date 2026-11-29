@@ -3,6 +3,7 @@ package com.example.bot
 import com.example.engine.BotDifficulty
 import com.example.engine.GameState
 import com.example.engine.LegalMove
+import com.example.engine.LudoEngine
 import com.example.engine.LudoRuleSet
 import com.example.engine.PlayerColor
 import com.example.engine.Token
@@ -37,7 +38,8 @@ class LudoBotBrain(
         difficulty: BotDifficulty
     ): LegalMove {
         require(legalMoves.isNotEmpty()) { "Bot cannot choose from empty legalMoves" }
-        if (legalMoves.size == 1) return legalMoves.first()
+        val single = legalMoves.firstOrNull()
+        if (legalMoves.size == 1 && single != null) return single
 
         return when (difficulty) {
             BotDifficulty.EASY -> chooseEasyMove(legalMoves)
@@ -59,6 +61,37 @@ class LudoBotBrain(
             validTrackIndices = validTrackIndices,
             difficulty = difficulty
         )
+    }
+
+    /**
+     * When the bot holds an active Magic Double Dice charge, picks the best unspent die to double
+     * (or returns null if no die can be legally doubled).
+     */
+    override fun chooseDoubleDiceTarget(
+        state: GameState,
+        engine: LudoEngine,
+        difficulty: BotDifficulty
+    ): Int? {
+        if (!state.activePlayer.doubleDiceActive) return null
+        val candidates = state.unspentDiceSlots()
+            .map { it.value }
+            .distinct()
+            .filter { engine.canDoubleDie(state, it) }
+        if (candidates.isEmpty()) return null
+        if (difficulty == BotDifficulty.EASY) {
+            return candidates[random.nextInt(candidates.size)]
+        }
+        return candidates.maxByOrNull { dieVal ->
+            val simulated = engine.applyDoubleDiceToDie(state, dieVal)
+            val bestMove = simulated.legalMoves.maxOfOrNull { move ->
+                if (difficulty == BotDifficulty.HARD) {
+                    scoreHardMove(simulated, engine.ruleSet, move)
+                } else {
+                    scoreMediumMove(simulated, engine.ruleSet, move)
+                }
+            } ?: 0.0
+            bestMove + dieVal * 4.0
+        }
     }
 
     private fun chooseEasyMove(legalMoves: List<LegalMove>): LegalMove {

@@ -1,10 +1,13 @@
 package com.example.ui.game
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -12,39 +15,38 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.DieSlot
 import com.example.engine.GameState
 import com.example.engine.LegalMove
 import com.example.engine.LudoBoardGeometry
@@ -55,184 +57,235 @@ import com.example.engine.RuleSetRegistry
 import com.example.engine.TokenRef
 import com.example.engine.TurnPhase
 import com.example.ui.theme.LocalLudoTheme
-import com.example.ui.theme.ThemeShadowSpec
 import com.example.ui.theme.ludoShadow
 import kotlin.math.roundToInt
 
 /**
- * A selectable move option shown in the per-token bubble above a tapped movable token.
- * Either a single-die move (e.g., [6] or [3]) or a legal sequential multi-die move (e.g., [9] = 6 then 3).
+ * One selectable move option shown inside the floating bubble above a tapped token.
+ * Supports 1-, 2-, 3-, or 4-die sequential combinations on the same token.
  */
 data class TokenMoveOption(
+    val id: String,
+    val label: String,
     val totalSteps: Int,
     val moves: List<LegalMove>,
-    val isCombined: Boolean,
     val destinationRow: Float,
     val destinationCol: Float,
     val color: PlayerColor,
-    val isCapture: Boolean = false
+    val isCapture: Boolean,
+    val reachesHome: Boolean,
+    val leavesBase: Boolean
 ) {
-    val label: String get() = totalSteps.toString()
+    val isCombined: Boolean get() = moves.size > 1
 }
 
 /**
- * Ghost destination marker rendered on the board while the user holds a chip in [TokenMoveOptionBubble].
+ * Preview marker rendered on the board canvas while hovering/pressing a move option.
  */
 data class GhostDestinationState(
     val row: Float,
     val col: Float,
     val color: PlayerColor,
     val stepsLabel: String,
-    val isCapture: Boolean = false
+    val isCapture: Boolean
 )
 
 /**
- * Pure UI helper resolving per-token move chips (including legal sequential combined values)
- * and automatic-move eligibility without altering any core [LudoEngine] rules.
+ * Pure resolver computing single-die and multi-die (up to 4 dice) move options for a tapped token,
+ * supporting duplicate values in the dice pool (e.g. [6, 6, 5] or [6, 3, 6, 5]) by unique [DieSlot.id].
  */
 object TokenMoveOptionResolver {
 
-    /**
-     * Resolves all distinct legal move options for [tokenRef] from the current roll tray.
-     */
-    fun optionsForToken(state: GameState, tokenRef: TokenRef): List<TokenMoveOption> {
-        if (state.phase != TurnPhase.AWAITING_MOVE || state.legalMoves.isEmpty()) {
-            return emptyList()
-        }
+    private data class OptionDedupKey(
+        val stepCount: Int,
+        val finalProgress: Int,
+        val finalOuterWrap51: Boolean,
+        val totalSteps: Int,
+        val isCapture: Boolean,
+        val reachesHome: Boolean
+    )
 
-        val matchingMoves = state.legalMoves.filter {
+    fun optionsForToken(
+        state: GameState,
+        tokenRef: TokenRef
+    ): List<TokenMoveOption> {
+        if (state.phase != TurnPhase.AWAITING_MOVE || state.isMatchFinished) return emptyList()
+        if (state.legalMoves.isEmpty()) return emptyList()
+
+        val initialTokenMoves = state.legalMoves.filter {
             it.color == tokenRef.color && it.includesToken(tokenRef.tokenId)
         }
-        if (matchingMoves.isEmpty()) return emptyList()
+        if (initialTokenMoves.isEmpty()) return emptyList()
 
-        // Preserve roll-tray ordering for distinct single-die values
-        val singleByDie = LinkedHashMap<Int, LegalMove>()
-        for (die in state.remainingDice) {
-            if (die !in singleByDie) {
-                matchingMoves.firstOrNull { it.dieValueUsed == die }?.let { singleByDie[die] = it }
-            }
-        }
-        for (m in matchingMoves) {
-            if (m.dieValueUsed !in singleByDie) {
-                singleByDie[m.dieValueUsed] = m
+        val unspentSlots = state.unspentDiceSlots()
+        if (unspentSlots.isEmpty()) {
+            // Fallback for any synthetic state without dicePool
+            val seenValues = LinkedHashSet<Int>()
+            return initialTokenMoves.mapNotNull { move ->
+                if (!seenValues.add(move.dieValueUsed)) return@mapNotNull null
+                buildOption(tokenRef, listOf(move))
             }
         }
 
-        val singleOptions = singleByDie.values.map { move ->
-            val (destR, destC) = destinationCoordsFor(move)
-            TokenMoveOption(
-                totalSteps = move.dieValueUsed,
-                moves = listOf(move),
-                isCombined = false,
-                destinationRow = destR,
-                destinationCol = destC,
-                color = move.color,
-                isCapture = move.capturedTokens.isNotEmpty()
-            )
-        }
-
-        // If only one die value is usable on this token right now, no bubble needed
-        if (singleOptions.size <= 1 || state.remainingDice.size < 2) {
-            return singleOptions
-        }
-
-        // Check legal sequential 2-die combinations (e.g., 6 then 3 = [9]) on the same token
         val ruleSet = RuleSetRegistry.forMode(state.mode, state.matchFormat)
         val simEngine = LudoEngine(ruleSet)
-        val combinedBySteps = LinkedHashMap<Int, TokenMoveOption>()
-        val existingSingleTotals = singleOptions.map { it.totalSteps }.toSet()
 
-        for (firstOpt in singleOptions) {
-            val firstMove = firstOpt.moves.first()
-            // Skip combining through non-deterministic Rocket boosts or Bomb placement pauses
-            if (firstMove.collectedPowerUp == PowerUpType.ROCKET ||
-                firstMove.collectedPowerUp == PowerUpType.BOMB_TRAP ||
-                firstMove.triggeredBomb != null ||
-                firstMove.reachesHome
-            ) {
-                continue
-            }
+        val collected = LinkedHashMap<OptionDedupKey, TokenMoveOption>()
+        val maxDepth = unspentSlots.size.coerceAtMost(4)
 
-            val outcome1 = simEngine.applyMove(state, firstMove)
-            val after1 = outcome1.state
-            if (outcome1.awaitingBombPlacement ||
-                after1.isMatchFinished ||
-                after1.phase != TurnPhase.AWAITING_MOVE ||
-                after1.activePlayerIndex != state.activePlayerIndex
-            ) {
-                continue
-            }
+        fun dfs(
+            currentState: GameState,
+            pathMoves: List<LegalMove>,
+            usedSlotIds: Set<Int>
+        ) {
+            if (pathMoves.size >= maxDepth) return
+            val availableSlots = currentState.unspentDiceSlots().filter { it.id !in usedSlotIds }
+            if (availableSlots.isEmpty()) return
 
-            val followUps = after1.legalMoves.filter {
-                it.color == tokenRef.color && it.includesToken(tokenRef.tokenId)
-            }
-            for (secondMove in followUps) {
-                val combinedSteps = firstMove.dieValueUsed + secondMove.dieValueUsed
-                if (combinedSteps in existingSingleTotals || combinedSteps in combinedBySteps) {
-                    continue
+            // Branch once per distinct die value at this depth while binding a concrete unique slot.id
+            val triedValuesAtDepth = HashSet<Int>()
+            for (slot in availableSlots) {
+                if (!triedValuesAtDepth.add(slot.value)) continue
+
+                val matchingMove = currentState.legalMoves.firstOrNull { m ->
+                    m.color == tokenRef.color &&
+                        m.includesToken(tokenRef.tokenId) &&
+                        m.dieSlotId == slot.id
+                } ?: currentState.legalMoves.firstOrNull { m ->
+                    m.color == tokenRef.color &&
+                        m.includesToken(tokenRef.tokenId) &&
+                        m.dieValueUsed == slot.value
+                } ?: continue
+
+                val nextPath = pathMoves + matchingMove
+                val option = buildOption(tokenRef, nextPath)
+                if (option != null) {
+                    val lastMove = nextPath.lastOrNull()
+                    if (lastMove != null) {
+                        val dedupKey = OptionDedupKey(
+                            stepCount = nextPath.size,
+                            finalProgress = lastMove.toProgress,
+                            finalOuterWrap51 = lastMove.toOuterWrap51,
+                            totalSteps = option.totalSteps,
+                            isCapture = option.isCapture,
+                            reachesHome = option.reachesHome
+                        )
+                        collected.putIfAbsent(dedupKey, option)
+                    }
                 }
-                val (destR, destC) = destinationCoordsFor(secondMove)
-                combinedBySteps[combinedSteps] = TokenMoveOption(
-                    totalSteps = combinedSteps,
-                    moves = listOf(firstMove, secondMove),
-                    isCombined = true,
-                    destinationRow = destR,
-                    destinationCol = destC,
-                    color = secondMove.color,
-                    isCapture = firstMove.capturedTokens.isNotEmpty() || secondMove.capturedTokens.isNotEmpty()
-                )
+
+                // Do not chain past Home arrival, non-deterministic Rocket, Bomb placement, or Bomb explosion
+                val canChainFurther = !matchingMove.reachesHome &&
+                    matchingMove.collectedPowerUp != PowerUpType.ROCKET &&
+                    matchingMove.collectedPowerUp != PowerUpType.BOMB_TRAP &&
+                    matchingMove.triggeredBomb == null &&
+                    nextPath.size < maxDepth
+
+                if (canChainFurther) {
+                    val simOutcome = runCatching {
+                        simEngine.applyMove(currentState, matchingMove)
+                    }.getOrNull()
+                    if (simOutcome != null) {
+                        val nextState = simOutcome.state
+                        if (nextState.phase == TurnPhase.AWAITING_MOVE &&
+                            !nextState.isMatchFinished &&
+                            !simOutcome.awaitingBombPlacement &&
+                            nextState.activePlayer.color == state.activePlayer.color
+                        ) {
+                            dfs(
+                                currentState = nextState,
+                                pathMoves = nextPath,
+                                usedSlotIds = usedSlotIds + slot.id
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        return singleOptions + combinedBySteps.values.sortedBy { it.totalSteps }
+        dfs(
+            currentState = state,
+            pathMoves = emptyList(),
+            usedSlotIds = emptySet()
+        )
+
+        return collected.values.sortedWith(
+            compareBy<TokenMoveOption> { it.moves.size }
+                .thenBy { it.totalSteps }
+                .thenBy { it.id }
+        )
+    }
+
+    private fun buildOption(
+        tokenRef: TokenRef,
+        moves: List<LegalMove>
+    ): TokenMoveOption? {
+        val lastMove = moves.lastOrNull() ?: return null
+        val firstMove = moves.firstOrNull() ?: return null
+        val totalSteps = moves.sumOf { it.dieValueUsed }
+        val (destRow, destCol) = LudoBoardGeometry.tokenBoardPosition(
+            color = lastMove.color,
+            tokenId = tokenRef.tokenId,
+            progress = lastMove.toProgress,
+            outerWrap51 = lastMove.toOuterWrap51
+        )
+        val seqId = moves.joinToString("_") { "${it.dieSlotId}x${it.dieValueUsed}" }
+        val optionId = "${lastMove.color.name}_${tokenRef.tokenId}_${seqId}_p${lastMove.toProgress}_${if (lastMove.toOuterWrap51) 1 else 0}"
+        val label = if (moves.size == 1) {
+            "${firstMove.dieValueUsed}"
+        } else {
+            "$totalSteps"
+        }
+        return TokenMoveOption(
+            id = optionId,
+            label = label,
+            totalSteps = totalSteps,
+            moves = moves,
+            destinationRow = destRow,
+            destinationCol = destCol,
+            color = lastMove.color,
+            isCapture = moves.any { it.capturedTokens.isNotEmpty() },
+            reachesHome = lastMove.reachesHome,
+            leavesBase = firstMove.leavesBase
+        )
     }
 
     /**
-     * Returns an automatic [LegalMove] to play after ~300 ms when:
-     * 1. There is exactly ONE legal move for the entire roll tray, OR
-     * 2. All tokens of the controlled player are in base and a 6 is playable (equivalent base exits).
+     * Auto-move eligibility:
+     * 1. Exactly 1 distinct legal move exists across the whole roll tray, OR
+     * 2. All controlled tokens are still in base and the active player can only leave base (all
+     *    legal moves are `leavesBase`), so picking any token out is functionally identical.
      */
     fun findAutoMove(state: GameState): LegalMove? {
-        if (state.isMatchFinished || state.phase != TurnPhase.AWAITING_MOVE || state.legalMoves.isEmpty()) {
-            return null
+        if (state.phase != TurnPhase.AWAITING_MOVE || state.isMatchFinished) return null
+        if (state.legalMoves.isEmpty()) return null
+        // When Magic Double Dice is ready to apply, let the player choose whether to double a die first
+        if (state.activePlayer.doubleDiceActive) return null
+
+        val preferredSlotId = state.effectiveSelectedDieSlot()?.id
+        val preferredMove = preferredSlotId?.let { id ->
+            state.legalMoves.firstOrNull { it.dieSlotId == id }
+        } ?: state.legalMoves.firstOrNull() ?: return null
+
+        val distinctOutcomes = state.legalMoves.map { m ->
+            Triple(m.color, m.tokenId, Pair(m.toProgress, m.dieValueUsed))
+        }.distinct()
+        if (distinctOutcomes.size == 1) {
+            return preferredMove
         }
 
-        if (state.legalMoves.size == 1) {
-            return state.legalMoves.first()
-        }
-
-        val controlledColor = state.legalMoves.first().color
+        val controlledColor = preferredMove.color
         val controlledPlayer = state.playerByColor(controlledColor) ?: return null
-        val allInBase = controlledPlayer.tokens.all { it.isInBase }
-        if (allInBase && state.legalMoves.all { it.leavesBase }) {
-            return state.legalMoves.first()
+        val allRemainingInBase = controlledPlayer.tokens.all { it.isInBase || it.isHome }
+        if (allRemainingInBase && state.legalMoves.all { it.leavesBase }) {
+            return preferredMove
         }
-
         return null
-    }
-
-    private fun destinationCoordsFor(move: LegalMove): Pair<Float, Float> {
-        val arrowDest = move.arrowToTrackIndex
-        if (arrowDest != null) {
-            return LudoBoardGeometry.outerTrackCenter(arrowDest)
-        }
-        val portalDest = move.teleportedToTrackIndex
-        if (portalDest != null) {
-            return LudoBoardGeometry.outerTrackCenter(portalDest)
-        }
-        return LudoBoardGeometry.tokenBoardPosition(
-            color = move.color,
-            tokenId = move.tokenId,
-            progress = move.toProgress,
-            outerWrap51 = move.toOuterWrap51
-        )
     }
 }
 
 /**
- * Clean themed floating move bubble anchored directly above a tapped token.
- * Matches Part 4 visual spec: theme surface, 14dp corners, 6dp padding/gaps,
- * soft shadow (y=6dp, blur=18dp, 30% black), 8dp pointer triangle, and 36dp chips.
+ * Floating pill bubble anchored above a tapped token showing selectable move-step chips.
  */
 @Composable
 fun TokenMoveOptionBubble(
@@ -243,81 +296,85 @@ fun TokenMoveOptionBubble(
     onSelectOption: (TokenMoveOption) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (options.isEmpty() || containerSizePx.width <= 0 || containerSizePx.height <= 0) return
-
     val theme = LocalLudoTheme.current
     val density = LocalDensity.current
-    val marginPx = with(density) { 8.dp.toPx() }
-    val verticalGapPx = with(density) { 26.dp.toPx() }
-
     var bubbleSize by remember { mutableStateOf(IntSize.Zero) }
+    val gapAbovePx = with(density) { 42.dp.toPx() }
+    val edgeMarginPx = with(density) { 8.dp.toPx() }
 
-    val showBelow = anchorPx.y - bubbleSize.height - verticalGapPx < marginPx
-    val desiredX = (anchorPx.x - bubbleSize.width / 2f)
-        .coerceIn(marginPx, (containerSizePx.width - bubbleSize.width - marginPx).coerceAtLeast(marginPx))
-    val desiredY = if (showBelow) {
-        (anchorPx.y + verticalGapPx).coerceAtMost(
-            (containerSizePx.height - bubbleSize.height - marginPx).coerceAtLeast(marginPx)
-        )
-    } else {
-        (anchorPx.y - bubbleSize.height - verticalGapPx).coerceAtLeast(marginPx)
-    }
-
-    val pointerLocalX = (anchorPx.x - desiredX)
-        .coerceIn(
-            with(density) { 16.dp.toPx() },
-            (bubbleSize.width - with(density) { 16.dp.toPx() }).coerceAtLeast(16f)
-        )
-
-    val bubbleShadow = remember {
-        ThemeShadowSpec.Soft(
-            offsetY = 6.dp,
-            blur = 18.dp,
-            color = Color.Black.copy(alpha = 0.30f)
-        )
-    }
-
-    Column(
-        modifier = modifier
-            .offset { IntOffset(desiredX.roundToInt(), desiredY.roundToInt()) }
-            .onSizeChanged { bubbleSize = it }
-            .testTag("token_move_option_bubble"),
-        horizontalAlignment = Alignment.Start
-    ) {
-        if (showBelow) {
-            BubblePointerArrow(
-                pointingUp = true,
-                offsetX = pointerLocalX,
-                fillColor = theme.surface
+    val clampedOffset = remember(anchorPx, containerSizePx, bubbleSize) {
+        if (containerSizePx.width <= 0 || containerSizePx.height <= 0) {
+            IntOffset(0, 0)
+        } else {
+            val bw = bubbleSize.width.coerceAtLeast(1)
+            val bh = bubbleSize.height.coerceAtLeast(1)
+            val rawX = anchorPx.x - bw / 2f
+            val preferredAboveY = anchorPx.y - bh - gapAbovePx
+            val rawY = if (preferredAboveY >= edgeMarginPx) {
+                preferredAboveY
+            } else {
+                anchorPx.y + gapAbovePx * 0.72f
+            }
+            val maxX = (containerSizePx.width - bw - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+            val maxY = (containerSizePx.height - bh - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+            IntOffset(
+                x = rawX.coerceIn(edgeMarginPx, maxX).roundToInt(),
+                y = rawY.coerceIn(edgeMarginPx, maxY).roundToInt()
             )
         }
+    }
+
+    AnimatedVisibility(
+        visible = options.isNotEmpty(),
+        enter = fadeIn() + scaleIn(
+            initialScale = 0.80f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        ),
+        exit = fadeOut() + scaleOut(targetScale = 0.86f),
+        modifier = modifier
+            .offset { clampedOffset }
+            .onSizeChanged { bubbleSize = it }
+    ) {
+        val playerAccent = options.firstOrNull()?.color?.let { theme.playerColor(it) } ?: theme.blue
+        val compact = options.size >= 4
+        val rows = if (options.size > 4) options.chunked(3) else listOf(options)
 
         Surface(
-            modifier = Modifier.ludoShadow(bubbleShadow, 14.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = theme.surface
+            shape = RoundedCornerShape(18.dp),
+            color = theme.surface,
+            border = BorderStroke(1.5.dp, playerAccent.copy(alpha = 0.70f)),
+            modifier = Modifier
+                .ludoShadow(theme.cardShadow, 18.dp)
+                .testTag("token_move_option_bubble")
         ) {
-            Row(
-                modifier = Modifier.padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.padding(horizontal = if (compact) 6.dp else 8.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                options.forEach { option ->
-                    MoveOptionChip(
-                        option = option,
-                        onPreviewChange = { active -> onPreviewOption(if (active) option else null) },
-                        onConfirm = { onSelectOption(option) }
-                    )
+                rows.forEach { rowOptions ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        rowOptions.forEach { option ->
+                            key(option.id) {
+                                MoveOptionChip(
+                                    option = option,
+                                    accentColor = playerAccent,
+                                    compact = compact,
+                                    onPreviewStart = { onPreviewOption(option) },
+                                    onPreviewEnd = { onPreviewOption(null) },
+                                    onClick = { onSelectOption(option) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
-        }
-
-        if (!showBelow) {
-            BubblePointerArrow(
-                pointingUp = false,
-                offsetX = pointerLocalX,
-                fillColor = theme.surface
-            )
         }
     }
 }
@@ -325,108 +382,93 @@ fun TokenMoveOptionBubble(
 @Composable
 private fun MoveOptionChip(
     option: TokenMoveOption,
-    onPreviewChange: (Boolean) -> Unit,
-    onConfirm: () -> Unit
+    accentColor: androidx.compose.ui.graphics.Color,
+    compact: Boolean,
+    onPreviewStart: () -> Unit,
+    onPreviewEnd: () -> Unit,
+    onClick: () -> Unit
 ) {
     val theme = LocalLudoTheme.current
-    var isPressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 1.08f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "moveChipScale"
-    )
+    var pressed by remember(option.id) { mutableStateOf(false) }
 
-    val isHighlighted = isPressed
-    val chipBg = if (isHighlighted) theme.primaryActionBg else theme.dieFace
-    val chipTextColor = if (isHighlighted) theme.onPrimaryAction else theme.pip
-    val chipBorder = if (isHighlighted) null else BorderStroke(2.dp, theme.chipLine)
+    val chipBg = when {
+        pressed -> accentColor
+        option.isCombined -> accentColor.copy(alpha = 0.16f)
+        else -> theme.surfaceVariant
+    }
+    val chipBorder = when {
+        option.isCapture -> theme.red
+        option.reachesHome -> theme.green
+        option.isCombined -> accentColor
+        else -> theme.chipLine
+    }
+    val chipTextColor = if (pressed) {
+        theme.contrastingTextOn(accentColor)
+    } else {
+        theme.surfaceText
+    }
+    val iconTint = if (pressed) {
+        theme.contrastingTextOn(accentColor)
+    } else if (option.isCapture) {
+        theme.accessibleAccentOn(theme.red, chipBg)
+    } else {
+        theme.accessibleAccentOn(theme.green, chipBg)
+    }
 
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(13.dp),
         color = chipBg,
-        border = chipBorder,
+        border = BorderStroke(if (option.isCombined || pressed) 1.8.dp else 1.2.dp, chipBorder),
         modifier = Modifier
-            .sizeIn(minWidth = 36.dp, minHeight = 36.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .testTag("move_option_chip_${option.totalSteps}")
-            .semantics {
-                role = Role.Button
-                contentDescription = if (option.isCombined) {
-                    "Move ${option.totalSteps} spaces using combined dice"
-                } else {
-                    "Move ${option.totalSteps} spaces"
-                }
-                onClick {
-                    onConfirm()
-                    true
-                }
-            }
-            .pointerInput(option) {
+            .heightIn(min = 44.dp)
+            .widthIn(min = if (compact) 46.dp else 50.dp)
+            .pointerInput(option.id) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
-                    isPressed = true
-                    onPreviewChange(true)
+                    pressed = true
+                    onPreviewStart()
                     val up = waitForUpOrCancellation()
-                    isPressed = false
-                    onPreviewChange(false)
+                    pressed = false
+                    onPreviewEnd()
                     if (up != null) {
-                        val pos = up.position
-                        val inside = pos.x in -16f..(size.width + 16f) &&
-                            pos.y in -16f..(size.height + 16f)
-                        if (inside) {
-                            onConfirm()
-                        }
+                        onClick()
                     }
                 }
             }
+            .testTag("move_option_chip_${option.totalSteps}")
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 6.dp)
         ) {
-            Text(
-                text = option.label,
-                fontFamily = theme.font,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = chipTextColor
-            )
-        }
-    }
-}
-
-@Composable
-private fun BubblePointerArrow(
-    pointingUp: Boolean,
-    offsetX: Float,
-    fillColor: Color
-) {
-    val density = LocalDensity.current
-    val arrowW = with(density) { 14.dp.toPx() }
-    val offsetDp = with(density) { (offsetX - arrowW / 2f).coerceAtLeast(6f).toDp() }
-
-    Canvas(
-        modifier = Modifier
-            .padding(start = offsetDp)
-            .width(14.dp)
-            .height(8.dp)
-    ) {
-        val path = Path().apply {
-            if (pointingUp) {
-                moveTo(size.width / 2f, 0f)
-                lineTo(size.width, size.height)
-                lineTo(0f, size.height)
-                close()
-            } else {
-                moveTo(0f, 0f)
-                lineTo(size.width, 0f)
-                lineTo(size.width / 2f, size.height)
-                close()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                if (option.isCapture) {
+                    Icon(
+                        imageVector = Icons.Filled.MyLocation,
+                        contentDescription = "Capture",
+                        tint = iconTint,
+                        modifier = Modifier.size(13.dp)
+                    )
+                } else if (option.reachesHome) {
+                    Icon(
+                        imageVector = Icons.Filled.EmojiEvents,
+                        contentDescription = "Home",
+                        tint = iconTint,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                Text(
+                    text = option.label,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = if (compact) 14.sp else 16.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    ),
+                    color = chipTextColor
+                )
             }
         }
-        drawPath(path = path, color = fillColor)
     }
 }

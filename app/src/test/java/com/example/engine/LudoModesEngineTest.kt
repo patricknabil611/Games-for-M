@@ -362,11 +362,12 @@ class LudoModesEngineTest {
                 }
             )
         }
-        val stormRoll = engine.applyDiceRoll(stormState, 6) as RollOutcome.MultipleLegalMoves
-        assertTrue(stormRoll.state.wasDiceDoubled)
-        assertEquals(12, stormRoll.state.lastDiceValue)
-        assertEquals(22, stormRoll.moves.first { it.tokenId == 0 }.toProgress)
-        assertEquals(0, stormRoll.state.activePlayer.diceStormCharges)
+        val stormOpening = engine.applyDiceRoll(stormState, 6) as RollOutcome.RollAgainStacked
+        assertTrue(stormOpening.state.wasDiceDoubled)
+        assertEquals(12, stormOpening.state.lastDiceValue)
+        assertEquals(0, stormOpening.state.activePlayer.diceStormCharges)
+        val stormBonus = engine.applyRoll(stormOpening.state, listOf(2)) as RollOutcome.MultipleLegalMoves
+        assertEquals(22, stormBonus.moves.first { it.tokenId == 0 && it.dieValueUsed == 12 }.toProgress)
     }
 
     @Test

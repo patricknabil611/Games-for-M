@@ -46,6 +46,8 @@ class LudoHapticsManager(context: Context) {
         when (type) {
             PowerUpType.ROCKET ->
                 triggerWaveform(longArrayOf(0, 20, 20, 35, 20, 55), intArrayOf(0, 140, 0, 190, 0, 235))
+            PowerUpType.DOUBLE_DICE ->
+                triggerWaveform(longArrayOf(0, 25, 25, 40), intArrayOf(0, 140, 0, 210))
             PowerUpType.GOLDEN_DICE ->
                 triggerWaveform(longArrayOf(0, 25, 30, 25, 30, 35), intArrayOf(0, 130, 0, 160, 0, 200))
             PowerUpType.SHIELD ->
@@ -60,6 +62,8 @@ class LudoHapticsManager(context: Context) {
         when (type) {
             PowerUpType.ROCKET ->
                 triggerWaveform(longArrayOf(0, 22, 18, 40, 18, 60), intArrayOf(0, 150, 0, 200, 0, 245))
+            PowerUpType.DOUBLE_DICE ->
+                triggerWaveform(longArrayOf(0, 30, 22, 48), intArrayOf(0, 160, 0, 235))
             PowerUpType.GOLDEN_DICE ->
                 triggerWaveform(longArrayOf(0, 28, 28, 28, 28, 45), intArrayOf(0, 150, 0, 180, 0, 230))
             PowerUpType.SHIELD ->

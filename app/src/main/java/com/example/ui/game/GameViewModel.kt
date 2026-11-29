@@ -8,6 +8,8 @@ import com.example.audio.SoundManager
 import com.example.bot.BotDecisionEngine
 import com.example.bot.LudoBotBrain
 import com.example.data.SavedGameRepository
+import com.example.diagnostics.CrashLogManager
+import com.example.diagnostics.DebugRollOverride
 import com.example.engine.BotDifficulty
 import com.example.engine.ChaosEventType
 import com.example.engine.GameModeId
@@ -17,15 +19,24 @@ import com.example.engine.LudoBoardGeometry
 import com.example.engine.LudoEngine
 import com.example.engine.LudoRuleSet
 import com.example.engine.MatchFormat
+import com.example.engine.MoveOutcome
+import com.example.engine.NextRollType
 import com.example.engine.PlayerColor
 import com.example.engine.PlayerSetup
 import com.example.engine.PowerUpType
 import com.example.engine.RollOutcome
 import com.example.engine.RuleSetRegistry
+import com.example.engine.StuckStateRecoveryAction
 import com.example.engine.TokenRef
+import com.example.engine.TurnEndRevealReason
 import com.example.engine.TurnManager
 import com.example.engine.TurnPhase
+import com.example.engine.TurnStateMachine
+import com.example.engine.TurnTimerController
 import com.example.engine.TurnTimerOption
+import com.example.engine.TurnTransitionEvent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -102,7 +113,8 @@ data class GameUiState(
     val activePowerUpBanner: PowerUpBannerState? = null,
     val eliminatedBannerColor: PlayerColor? = null,
     val powerUpTargeting: PowerUpTargetingState? = null,
-    val allTokensHomeCelebration: AllTokensHomeCelebrationState? = null
+    val allTokensHomeCelebration: AllTokensHomeCelebrationState? = null,
+    val turnTransitionOverlay: TurnTransitionBannerState? = null
 ) {
     companion object {
         const val TURN_DURATION_SECONDS = TurnTimerOption.DEFAULT_SECONDS
@@ -114,8 +126,29 @@ class GameViewModel(
     private val hapticsManager: LudoHapticsManager,
     private val botDecisionEngine: BotDecisionEngine = LudoBotBrain(),
     private val diceRandom: Random = Random.Default,
-    private val savedGameRepository: SavedGameRepository? = null
+    private val savedGameRepository: SavedGameRepository? = null,
+    private val crashLogger: (Throwable, String) -> Unit = { _, _ -> }
 ) : ViewModel() {
+
+    private fun exceptionHandler(source: String): CoroutineExceptionHandler =
+        CoroutineExceptionHandler { _, throwable ->
+            crashLogger(throwable, source)
+            _uiState.update {
+                it.copy(
+                    isDiceRolling = false,
+                    isAnimatingMove = false,
+                    animatingToken = null,
+                    flyingCapturedTokens = emptyList(),
+                    hopScale = 1f,
+                    turnTransitionOverlay = null
+                )
+            }
+            pendingTurnEndNextState = null
+        }
+
+    private fun syncCrashSnapshot(state: GameState) {
+        CrashLogManager.updateGameState(state)
+    }
 
     private var currentRuleSet: LudoRuleSet = RuleSetRegistry.forMode(GameModeId.CLASSIC, MatchFormat.ONE_VS_ONE)
     private var engine = LudoEngine(currentRuleSet)
@@ -151,8 +184,10 @@ class GameViewModel(
     private var powerUpBannerCounter: Int = 0
     private var topToastCounter: Int = 0
     private var celebrationCounter: Int = 0
-    private var remainingMs: Long = TurnTimerOption.DEFAULT_SECONDS * 1000L
-    private var lastWarnedSecond: Int = -1
+    private var turnTransitionCounter: Int = 0
+    private var pendingTurnEndNextState: GameState? = null
+    private val turnStateMachine: TurnStateMachine = TurnStateMachine()
+    private val turnTimer: TurnTimerController = TurnTimerController()
 
     fun startMatch(
         setups: List<PlayerSetup>,
@@ -175,6 +210,7 @@ class GameViewModel(
         timedClockJob?.cancel()
         bannerJob?.cancel()
         powerUpBannerJob?.cancel()
+        pendingTurnEndNextState = null
 
         val initialState = engine.createGame(
             playerSetups = setups,
@@ -184,19 +220,24 @@ class GameViewModel(
             turnTimerSeconds = turnTimerSeconds
         )
         val initialTimerSec = turnTimerSeconds.coerceAtLeast(0)
-        remainingMs = initialTimerSec * 1000L
-        lastWarnedSecond = -1
+        val transition = turnStateMachine.onEvent(
+            TurnTransitionEvent.MatchStarted(initialState, System.currentTimeMillis()),
+            engine
+        )
+        val timerSnap = turnTimer.resetForTurn(
+            turnKey = transition.turnId,
+            totalSeconds = initialTimerSec
+        )
         _uiState.value = GameUiState(
             gameState = initialState,
             isPaused = false,
-            remainingSeconds = initialTimerSec,
-            timerProgress = 1f,
+            remainingSeconds = timerSnap.remainingSeconds,
+            timerProgress = timerSnap.progress,
             displayedDiceValue = 6,
-            displayedSecondDiceValue = null
+            displayedSecondDiceValue = if (initialState.nextRollType == NextRollType.TWO_DICE && currentRuleSet.diceCount >= 2) 6 else null
         )
-        if (initialTimerSec > 0) {
-            startTimerLoop()
-        }
+        syncCrashSnapshot(initialState)
+        startTimerLoop()
         if (mode == GameModeId.TIMED) {
             startTimedMatchClockLoop()
         }
@@ -205,17 +246,18 @@ class GameViewModel(
     }
 
     fun resumeSavedMatch(savedState: GameState) {
-        if (savedState.isMatchFinished) {
+        currentRuleSet = RuleSetRegistry.forMode(savedState.mode, savedState.matchFormat)
+        engine = LudoEngine(currentRuleSet)
+        val repaired = engine.validateAndRepairState(savedState)
+        if (repaired.isMatchFinished) {
             clearSavedState()
             return
         }
-        lastSetups = savedState.players.map { it.setup }
-        lastMode = savedState.mode
-        lastMatchFormat = savedState.matchFormat
-        lastTimedDurationSeconds = savedState.timedDurationSeconds
-        lastTurnTimerSeconds = savedState.turnTimerSeconds
-        currentRuleSet = RuleSetRegistry.forMode(savedState.mode, savedState.matchFormat)
-        engine = LudoEngine(currentRuleSet)
+        lastSetups = repaired.players.map { it.setup }
+        lastMode = repaired.mode
+        lastMatchFormat = repaired.matchFormat
+        lastTimedDurationSeconds = repaired.timedDurationSeconds
+        lastTurnTimerSeconds = repaired.turnTimerSeconds
 
         turnActionJob?.cancel()
         botTurnJob?.cancel()
@@ -223,46 +265,57 @@ class GameViewModel(
         timedClockJob?.cancel()
         bannerJob?.cancel()
         powerUpBannerJob?.cancel()
+        pendingTurnEndNextState = null
 
-        val timerSec = savedState.turnTimerSeconds.coerceAtLeast(0)
-        remainingMs = timerSec * 1000L
-        lastWarnedSecond = -1
-        val pendingBombTargeting = if (savedState.phase == TurnPhase.AWAITING_BOMB_PLACEMENT &&
-            !savedState.activePlayer.setup.isBot
+        val timerSec = repaired.turnTimerSeconds.coerceAtLeast(0)
+        val transition = turnStateMachine.onEvent(
+            TurnTransitionEvent.MatchStarted(repaired, System.currentTimeMillis()),
+            engine
+        )
+        val timerSnap = turnTimer.resetForTurn(
+            turnKey = transition.turnId,
+            totalSeconds = timerSec
+        )
+        val pendingBombTargeting = if (repaired.phase == TurnPhase.AWAITING_BOMB_PLACEMENT &&
+            !repaired.activePlayer.setup.isBot
         ) {
-            savedState.powerUpState.pendingBombPlacement?.let {
+            repaired.powerUpState.pendingBombPlacement?.let {
                 PowerUpTargetingState.BombPlacement(it.validTrackIndices.toSet())
             }
         } else null
 
         _uiState.value = GameUiState(
-            gameState = savedState,
+            gameState = repaired,
             isPaused = false,
-            remainingSeconds = timerSec,
-            timerProgress = 1f,
-            displayedDiceValue = savedState.lastRawDiceValue ?: savedState.lastDiceValue ?: 6,
-            displayedSecondDiceValue = null,
+            remainingSeconds = timerSnap.remainingSeconds,
+            timerProgress = timerSnap.progress,
+            displayedDiceValue = repaired.lastDiceValue ?: repaired.lastRawDiceValue ?: 6,
+            displayedSecondDiceValue = if (repaired.nextRollType == NextRollType.BONUS_SINGLE) {
+                null
+            } else {
+                repaired.lastSecondDiceValue ?: if (currentRuleSet.diceCount >= 2) 6 else null
+            },
             powerUpTargeting = pendingBombTargeting
         )
-        if (timerSec > 0) {
-            startTimerLoop()
-        }
-        if (savedState.mode == GameModeId.TIMED) {
+        syncCrashSnapshot(repaired)
+        startTimerLoop()
+        if (repaired.mode == GameModeId.TIMED) {
             startTimedMatchClockLoop()
         }
         scheduleBotTurnIfNeeded()
     }
 
     private fun persistCurrentState(state: GameState) {
+        syncCrashSnapshot(state)
         val repo = savedGameRepository ?: return
-        viewModelScope.launch {
+        viewModelScope.launch(exceptionHandler("persistCurrentState")) {
             if (state.isMatchFinished) repo.clearSavedGame() else repo.saveGame(state)
         }
     }
 
     private fun clearSavedState() {
         val repo = savedGameRepository ?: return
-        viewModelScope.launch { repo.clearSavedGame() }
+        viewModelScope.launch(exceptionHandler("clearSavedState")) { repo.clearSavedGame() }
     }
 
     fun rematch() {
@@ -281,6 +334,18 @@ class GameViewModel(
 
     fun resumeGame() {
         _uiState.update { it.copy(isPaused = false) }
+        val current = _uiState.value
+        if (!current.gameState.isMatchFinished) {
+            if (timerJob?.isActive != true) {
+                startTimerLoop()
+            }
+            if (current.gameState.activePlayer.setup.isBot &&
+                botTurnJob?.isActive != true &&
+                turnActionJob?.isActive != true
+            ) {
+                scheduleBotTurnIfNeeded()
+            }
+        }
     }
 
     fun setGuideOverlayVisible(visible: Boolean) {
@@ -305,6 +370,18 @@ class GameViewModel(
         botTurnJob?.cancel()
         bannerJob?.cancel()
         powerUpBannerJob?.cancel()
+        pendingTurnEndNextState = null
+        turnStateMachine.onEvent(TurnTransitionEvent.ResetToIdle)
+        _uiState.update {
+            it.copy(
+                isDiceRolling = false,
+                isAnimatingMove = false,
+                animatingToken = null,
+                flyingCapturedTokens = emptyList(),
+                hopScale = 1f,
+                turnTransitionOverlay = null
+            )
+        }
         persistCurrentState(_uiState.value.gameState)
     }
 
@@ -314,6 +391,7 @@ class GameViewModel(
         if (!currentRuleSet.magicItemsEnabled ||
             current.isPaused ||
             current.allTokensHomeCelebration != null ||
+            current.turnTransitionOverlay != null ||
             current.isDiceRolling ||
             current.isAnimatingMove ||
             state.phase != TurnPhase.AWAITING_BOMB_PLACEMENT ||
@@ -325,7 +403,7 @@ class GameViewModel(
         if (trackIndex !in pending.validTrackIndices) return
 
         turnActionJob?.cancel()
-        turnActionJob = viewModelScope.launch {
+        turnActionJob = viewModelScope.launch(exceptionHandler("onBombSquareSelected")) {
             commitPendingBombPlacement(trackIndex)
         }
     }
@@ -345,17 +423,27 @@ class GameViewModel(
 
     private suspend fun handlePostBombState(prevState: GameState, updated: GameState) {
         if (updated.phase == TurnPhase.AWAITING_MOVE && updated.activePlayerIndex == prevState.activePlayerIndex) {
-            resetTimerForNextRoll()
+            val timerSnap = commitStateAndSyncTimer(updated)
             _uiState.update {
                 it.copy(
                     gameState = updated,
-                    powerUpTargeting = null
+                    powerUpTargeting = null,
+                    remainingSeconds = timerSnap?.remainingSeconds ?: it.remainingSeconds,
+                    timerProgress = timerSnap?.progress ?: it.timerProgress
                 )
             }
             persistCurrentState(updated)
             continueRemainingMovesIfAutoOrBot()
         } else {
-            applyTurnTransitionSideEffects(nextState = updated)
+            if (!updated.isMatchFinished && updated.activePlayerIndex != prevState.activePlayerIndex) {
+                revealTurnCompleteAndCommit(
+                    prevState = prevState,
+                    nextState = updated,
+                    reasonText = "Bomb placed · Turn complete"
+                )
+            } else {
+                applyTurnTransitionSideEffects(nextState = updated)
+            }
             scheduleBotTurnIfNeeded()
         }
     }
@@ -365,6 +453,7 @@ class GameViewModel(
         if (current.isPaused ||
             current.isGuideOverlayVisible ||
             current.allTokensHomeCelebration != null ||
+            current.turnTransitionOverlay != null ||
             current.isDiceRolling ||
             current.isAnimatingMove ||
             current.gameState.phase != TurnPhase.AWAITING_ROLL ||
@@ -400,17 +489,119 @@ class GameViewModel(
         _uiState.update {
             it.copy(
                 isDiceRolling = false,
-                displayedDiceValue = cleanFace
+                displayedDiceValue = cleanFace,
+                displayedSecondDiceValue = null
             )
         }
 
         turnActionJob?.cancel()
-        turnActionJob = viewModelScope.launch {
-            commitDiceRollOutcome(
-                rolledValue = cleanFace,
+        turnActionJob = viewModelScope.launch(exceptionHandler("onHumanDiceRollCompleted")) {
+            commitRollOutcome(
+                rolledValues = listOf(cleanFace),
                 isBot = false,
                 autoPlayedOnTimeout = false
             )
+        }
+    }
+
+    fun onHumanDoubleDiceRollCompleted(dieA: Int, dieB: Int) {
+        val current = _uiState.value
+        if (current.gameState.isMatchFinished ||
+            current.gameState.phase != TurnPhase.AWAITING_ROLL ||
+            current.gameState.activePlayer.setup.isBot
+        ) {
+            _uiState.update { it.copy(isDiceRolling = false) }
+            return
+        }
+        val cleanA = if (current.gameState.activePlayer.goldenDiceCharges > 0) {
+            6
+        } else {
+            dieA.coerceIn(1, 6)
+        }
+        val cleanB = dieB.coerceIn(1, 6)
+
+        _uiState.update {
+            it.copy(
+                isDiceRolling = false,
+                displayedDiceValue = cleanA,
+                displayedSecondDiceValue = cleanB
+            )
+        }
+
+        turnActionJob?.cancel()
+        turnActionJob = viewModelScope.launch(exceptionHandler("onHumanDoubleDiceRollCompleted")) {
+            commitRollOutcome(
+                rolledValues = listOf(cleanA, cleanB),
+                isBot = false,
+                autoPlayedOnTimeout = false
+            )
+        }
+    }
+
+    fun onApplyDoubleDice(dieValue: Int) {
+        val current = _uiState.value
+        if (current.isPaused ||
+            current.isGuideOverlayVisible ||
+            current.allTokensHomeCelebration != null ||
+            current.turnTransitionOverlay != null ||
+            current.isDiceRolling ||
+            current.isAnimatingMove ||
+            current.gameState.activePlayer.setup.isBot ||
+            current.gameState.phase != TurnPhase.AWAITING_MOVE
+        ) {
+            return
+        }
+        val updated = engine.applyDoubleDiceToDie(current.gameState, dieValue)
+        if (updated !== current.gameState) {
+            soundManager.playPowerUpActivate(PowerUpType.DOUBLE_DICE)
+            hapticsManager.vibratePowerUpActivate(PowerUpType.DOUBLE_DICE)
+            val doubled = (dieValue * 2).coerceAtMost(12)
+            showTopToast(
+                text = "Double Dice! $dieValue → $doubled",
+                tone = TopToastTone.MAGIC_DOUBLE
+            )
+            _uiState.update {
+                it.copy(
+                    gameState = updated,
+                    displayedDiceValue = updated.lastDiceValue ?: it.displayedDiceValue,
+                    displayedSecondDiceValue = updated.lastSecondDiceValue
+                )
+            }
+            persistCurrentState(updated)
+        }
+    }
+
+    fun onApplyDoubleDiceSlot(dieSlotId: Int) {
+        val current = _uiState.value
+        if (current.isPaused ||
+            current.isGuideOverlayVisible ||
+            current.allTokensHomeCelebration != null ||
+            current.turnTransitionOverlay != null ||
+            current.isDiceRolling ||
+            current.isAnimatingMove ||
+            current.gameState.activePlayer.setup.isBot ||
+            current.gameState.phase != TurnPhase.AWAITING_MOVE
+        ) {
+            return
+        }
+        val originalValue = current.gameState.unspentDiceSlots().firstOrNull { it.id == dieSlotId }?.value ?: return
+        val updated = engine.applyDoubleDiceToSlot(current.gameState, dieSlotId)
+        if (updated !== current.gameState) {
+            soundManager.playPowerUpActivate(PowerUpType.DOUBLE_DICE)
+            hapticsManager.vibratePowerUpActivate(PowerUpType.DOUBLE_DICE)
+            val doubled = (originalValue * 2).coerceAtMost(12)
+            showTopToast(
+                text = "Double Dice! $originalValue → $doubled",
+                tone = TopToastTone.MAGIC_DOUBLE
+            )
+            _uiState.update {
+                it.copy(
+                    gameState = updated,
+                    displayedDiceValue = updated.lastDiceValue ?: it.displayedDiceValue,
+                    displayedSecondDiceValue = updated.lastSecondDiceValue
+                )
+            }
+            persistCurrentState(updated)
         }
     }
 
@@ -419,6 +610,7 @@ class GameViewModel(
         if (current.isPaused ||
             current.isGuideOverlayVisible ||
             current.allTokensHomeCelebration != null ||
+            current.turnTransitionOverlay != null ||
             current.isDiceRolling ||
             current.isAnimatingMove ||
             current.gameState.activePlayer.setup.isBot ||
@@ -429,6 +621,27 @@ class GameViewModel(
         val updated = engine.selectDieValue(current.gameState, dieValue)
         if (updated !== current.gameState) {
             _uiState.update { it.copy(gameState = updated) }
+            syncCrashSnapshot(updated)
+        }
+    }
+
+    fun onSelectDieSlot(dieSlotId: Int) {
+        val current = _uiState.value
+        if (current.isPaused ||
+            current.isGuideOverlayVisible ||
+            current.allTokensHomeCelebration != null ||
+            current.turnTransitionOverlay != null ||
+            current.isDiceRolling ||
+            current.isAnimatingMove ||
+            current.gameState.activePlayer.setup.isBot ||
+            current.gameState.phase != TurnPhase.AWAITING_MOVE
+        ) {
+            return
+        }
+        val updated = engine.selectDieSlot(current.gameState, dieSlotId)
+        if (updated !== current.gameState) {
+            _uiState.update { it.copy(gameState = updated) }
+            syncCrashSnapshot(updated)
         }
     }
 
@@ -437,6 +650,7 @@ class GameViewModel(
         if (current.isPaused ||
             current.isGuideOverlayVisible ||
             current.allTokensHomeCelebration != null ||
+            current.turnTransitionOverlay != null ||
             current.isDiceRolling ||
             current.isAnimatingMove ||
             current.gameState.phase != TurnPhase.AWAITING_ROLL ||
@@ -447,7 +661,7 @@ class GameViewModel(
 
         _uiState.update { it.copy(powerUpTargeting = null) }
         turnActionJob?.cancel()
-        turnActionJob = viewModelScope.launch {
+        turnActionJob = viewModelScope.launch(exceptionHandler("onRollDiceTapped")) {
             executeDiceRollAndTurnFlow(isBot = false, autoPlayedOnTimeout = false)
         }
     }
@@ -457,6 +671,7 @@ class GameViewModel(
         if (current.isPaused ||
             current.isGuideOverlayVisible ||
             current.allTokensHomeCelebration != null ||
+            current.turnTransitionOverlay != null ||
             current.isDiceRolling ||
             current.isAnimatingMove ||
             current.gameState.activePlayer.setup.isBot
@@ -483,15 +698,17 @@ class GameViewModel(
     }
 
     /**
-     * Executes 1 or more sequential legal moves (e.g. combined [9] = 6 then 3) on the same token.
-     * Synchronously locks `isAnimatingMove` to guarantee no double moves on rapid tapping.
+     * Executes 1 or more sequential legal moves (e.g. combined [6+6+5]) on the same token.
+     * Matches each step by unique DieSlot id first (fallback to dieValueUsed) and synchronously
+     * locks `isAnimatingMove` to guarantee no double moves on rapid tapping.
      */
     fun onMoveSequenceSelected(moves: List<LegalMove>) {
-        if (moves.isEmpty()) return
+        val firstRequested = moves.firstOrNull() ?: return
         val current = _uiState.value
         if (current.isPaused ||
             current.isGuideOverlayVisible ||
             current.allTokensHomeCelebration != null ||
+            current.turnTransitionOverlay != null ||
             current.isDiceRolling ||
             current.isAnimatingMove ||
             current.gameState.activePlayer.setup.isBot ||
@@ -500,44 +717,62 @@ class GameViewModel(
             return
         }
 
-        val firstMove = current.gameState.legalMoves.firstOrNull {
-            it.color == moves.first().color &&
-                it.includesToken(moves.first().tokenId) &&
-                it.dieValueUsed == moves.first().dieValueUsed
-        } ?: return
+        val firstMove = matchLegalMove(current.gameState.legalMoves, firstRequested) ?: return
 
         // Synchronous double-tap lock before coroutine begins
         _uiState.update { it.copy(isAnimatingMove = true) }
 
         turnActionJob?.cancel()
-        turnActionJob = viewModelScope.launch {
-            val activeIdxAtStart = _uiState.value.gameState.activePlayerIndex
-            animateAndCommitMove(
-                move = firstMove,
-                skipAutoContinue = moves.size > 1
-            )
-            if (moves.size > 1) {
-                for (stepIdx in 1 until moves.size) {
-                    val snap = _uiState.value.gameState
-                    if (snap.isMatchFinished ||
-                        snap.phase != TurnPhase.AWAITING_MOVE ||
-                        snap.activePlayerIndex != activeIdxAtStart
-                    ) {
-                        break
+        turnActionJob = viewModelScope.launch(exceptionHandler("onMoveSequenceSelected")) {
+            try {
+                val activeIdxAtStart = _uiState.value.gameState.activePlayerIndex
+                animateAndCommitMove(
+                    move = firstMove,
+                    skipAutoContinue = moves.size > 1
+                )
+                if (moves.size > 1) {
+                    for (stepIdx in 1 until moves.size) {
+                        val snap = _uiState.value.gameState
+                        if (snap.isMatchFinished ||
+                            snap.phase != TurnPhase.AWAITING_MOVE ||
+                            snap.activePlayerIndex != activeIdxAtStart
+                        ) {
+                            break
+                        }
+                        val target = moves.getOrNull(stepIdx) ?: break
+                        val nextLegal = matchLegalMove(snap.legalMoves, target) ?: break
+                        animateAndCommitMove(
+                            move = nextLegal,
+                            skipAutoContinue = stepIdx < moves.lastIndex
+                        )
                     }
-                    val target = moves[stepIdx]
-                    val nextLegal = snap.legalMoves.firstOrNull {
-                        it.color == target.color &&
-                            it.includesToken(target.tokenId) &&
-                            it.dieValueUsed == target.dieValueUsed
-                    } ?: break
-                    animateAndCommitMove(
-                        move = nextLegal,
-                        skipAutoContinue = stepIdx < moves.lastIndex
+                }
+                scheduleBotTurnIfNeeded()
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isAnimatingMove = false,
+                        animatingToken = null,
+                        flyingCapturedTokens = emptyList(),
+                        hopScale = 1f
                     )
                 }
             }
-            scheduleBotTurnIfNeeded()
+        }
+    }
+
+    private fun matchLegalMove(legalMoves: List<LegalMove>, requested: LegalMove): LegalMove? {
+        if (requested.dieSlotId >= 0) {
+            legalMoves.firstOrNull {
+                it.color == requested.color &&
+                    it.includesToken(requested.tokenId) &&
+                    it.dieSlotId == requested.dieSlotId
+            }?.let { return it }
+        }
+        return legalMoves.firstOrNull {
+            it.color == requested.color &&
+                it.includesToken(requested.tokenId) &&
+                it.dieValueUsed == requested.dieValueUsed
         }
     }
 
@@ -558,9 +793,11 @@ class GameViewModel(
                 isAnimatingMove = false,
                 isDiceRolling = false,
                 animatingToken = null,
-                powerUpTargeting = null
+                powerUpTargeting = null,
+                turnTransitionOverlay = null
             )
         }
+        pendingTurnEndNextState = null
         clearSavedState()
     }
 
@@ -571,15 +808,16 @@ class GameViewModel(
         }
 
         botTurnJob?.cancel()
-        botTurnJob = viewModelScope.launch {
+        botTurnJob = viewModelScope.launch(exceptionHandler("scheduleBotTurnIfNeeded")) {
             while (_uiState.value.activeChaosBanner != null ||
                 _uiState.value.eliminatedBannerColor != null ||
                 _uiState.value.isGuideOverlayVisible ||
-                _uiState.value.allTokensHomeCelebration != null
+                _uiState.value.allTokensHomeCelebration != null ||
+                _uiState.value.turnTransitionOverlay != null
             ) {
                 delay(120L)
             }
-            delayWhileUnpaused(850L)
+            delayWhileUnpaused(1050L)
 
             val current = _uiState.value
             val gs = current.gameState
@@ -602,18 +840,37 @@ class GameViewModel(
                             difficulty = gs.activePlayer.setup.botDifficulty
                         )
                         commitPendingBombPlacement(chosenSquare)
+                    } else {
+                        val next = engine.advanceTurnAfterSkip(gs)
+                        applyTurnTransitionSideEffects(next)
+                        scheduleBotTurnIfNeeded()
                     }
                 }
 
                 TurnPhase.AWAITING_MOVE -> {
-                    if (gs.legalMoves.isNotEmpty()) {
+                    var workingState = gs
+                    if (workingState.activePlayer.doubleDiceActive && botDecisionEngine is LudoBotBrain) {
+                        val doubleTarget = botDecisionEngine.chooseDoubleDiceTarget(
+                            state = workingState,
+                            engine = engine,
+                            difficulty = workingState.activePlayer.setup.botDifficulty
+                        )
+                        if (doubleTarget != null) {
+                            workingState = applyBotDoubleDice(workingState, doubleTarget)
+                        }
+                    }
+                    if (workingState.legalMoves.isNotEmpty()) {
                         val chosenMove = botDecisionEngine.chooseMove(
-                            state = gs,
+                            state = workingState,
                             ruleSet = currentRuleSet,
-                            legalMoves = gs.legalMoves,
-                            difficulty = gs.activePlayer.setup.botDifficulty
+                            legalMoves = workingState.legalMoves,
+                            difficulty = workingState.activePlayer.setup.botDifficulty
                         )
                         animateAndCommitMove(chosenMove)
+                        scheduleBotTurnIfNeeded()
+                    } else {
+                        val next = engine.advanceTurnAfterSkip(workingState)
+                        applyTurnTransitionSideEffects(next)
                         scheduleBotTurnIfNeeded()
                     }
                 }
@@ -623,6 +880,29 @@ class GameViewModel(
         }
     }
 
+    private suspend fun applyBotDoubleDice(state: GameState, targetDie: Int): GameState {
+        val doubledState = engine.applyDoubleDiceToDie(state, targetDie)
+        if (doubledState !== state) {
+            soundManager.playPowerUpActivate(PowerUpType.DOUBLE_DICE)
+            hapticsManager.vibratePowerUpActivate(PowerUpType.DOUBLE_DICE)
+            val doubledVal = (targetDie * 2).coerceAtMost(12)
+            showTopToast(
+                text = "${state.activePlayer.nickname} doubled $targetDie → $doubledVal!",
+                tone = TopToastTone.MAGIC_DOUBLE
+            )
+            _uiState.update {
+                it.copy(
+                    gameState = doubledState,
+                    displayedDiceValue = doubledState.lastDiceValue ?: it.displayedDiceValue,
+                    displayedSecondDiceValue = doubledState.lastSecondDiceValue
+                )
+            }
+            persistCurrentState(doubledState)
+            delayWhileUnpaused(420L)
+        }
+        return doubledState
+    }
+
     private suspend fun executeDiceRollAndTurnFlow(
         isBot: Boolean,
         autoPlayedOnTimeout: Boolean
@@ -630,97 +910,251 @@ class GameViewModel(
         val currentState = _uiState.value.gameState
         if (currentState.isMatchFinished || currentState.phase != TurnPhase.AWAITING_ROLL) return
 
+        val isTwoDiceRoll = currentState.nextRollType == NextRollType.TWO_DICE && currentRuleSet.diceCount >= 2
         val hasGoldenDice = currentState.activePlayer.goldenDiceCharges > 0
-        val rolledValue = if (hasGoldenDice) 6 else DiceCube3DEngine.rollRandomFace(diceRandom)
+        val rolledA: Int
+        val rolledB: Int?
+        if (isTwoDiceRoll) {
+            val forcedPair = DebugRollOverride.consumePairOrNull { DiceCube3DEngine.rollRandomFace(diceRandom) }
+            rolledA = if (hasGoldenDice) 6 else (forcedPair?.first ?: DiceCube3DEngine.rollRandomFace(diceRandom))
+            rolledB = forcedPair?.second ?: DiceCube3DEngine.rollRandomFace(diceRandom)
+        } else {
+            val forcedSingle = DebugRollOverride.consumeSingleOrNull()
+            rolledA = if (hasGoldenDice) 6 else (forcedSingle ?: DiceCube3DEngine.rollRandomFace(diceRandom))
+            rolledB = null
+        }
 
         soundManager.playDiceRoll()
         hapticsManager.vibrateDiceRoll()
+        turnStateMachine.onEvent(
+            TurnTransitionEvent.RollAnimationStarted(currentState, System.currentTimeMillis()),
+            engine
+        )
 
-        _uiState.update {
-            it.copy(
-                isDiceRolling = true,
-                powerUpTargeting = null,
-                displayedDiceValue = rolledValue,
-                diceRollTrigger = it.diceRollTrigger + 1
-            )
+        try {
+            _uiState.update {
+                it.copy(
+                    isDiceRolling = true,
+                    powerUpTargeting = null,
+                    displayedDiceValue = rolledA,
+                    displayedSecondDiceValue = rolledB,
+                    diceRollTrigger = it.diceRollTrigger + 1
+                )
+            }
+
+            delay(DiceCube3DEngine.ROLL_DURATION_MS.toLong() + 30L)
+        } finally {
+            _uiState.update {
+                it.copy(
+                    isDiceRolling = false,
+                    displayedDiceValue = rolledA,
+                    displayedSecondDiceValue = rolledB
+                )
+            }
         }
 
-        delay(DiceCube3DEngine.ROLL_DURATION_MS.toLong() + 30L)
-
-        _uiState.update {
-            it.copy(
-                isDiceRolling = false,
-                displayedDiceValue = rolledValue
-            )
-        }
-
-        commitDiceRollOutcome(
-            rolledValue = rolledValue,
+        val values = if (isTwoDiceRoll && rolledB != null) listOf(rolledA, rolledB) else listOf(rolledA)
+        commitRollOutcome(
+            rolledValues = values,
             isBot = isBot,
             autoPlayedOnTimeout = autoPlayedOnTimeout
         )
     }
 
-    private suspend fun commitDiceRollOutcome(
-        rolledValue: Int,
+    private suspend fun commitRollOutcome(
+        rolledValues: List<Int>,
         isBot: Boolean,
         autoPlayedOnTimeout: Boolean
     ) {
-        val outcome = engine.applyDiceRoll(_uiState.value.gameState, rolledValue)
-        _uiState.update { it.copy(gameState = outcome.state) }
+        val outcome = engine.applyRoll(_uiState.value.gameState, rolledValues)
+        handleRollOutcome(outcome, isBot, autoPlayedOnTimeout)
+    }
+
+    private fun nextPlayerForSkip(state: GameState): Pair<String, PlayerColor> {
+        val nextIdx = TurnManager.nextEligiblePlayerIndex(
+            players = state.players,
+            currentIndex = state.activePlayerIndex,
+            finishOrder = state.finishOrder,
+            ruleSet = currentRuleSet
+        )
+        val nextPlayer = state.players.getOrNull(nextIdx)
+        return (nextPlayer?.nickname ?: "Next player") to (nextPlayer?.color ?: state.activePlayer.color)
+    }
+
+    private suspend fun handleRollOutcome(
+        outcome: RollOutcome,
+        isBot: Boolean,
+        autoPlayedOnTimeout: Boolean
+    ) {
+        _uiState.update {
+            it.copy(
+                gameState = outcome.state,
+                displayedDiceValue = outcome.state.lastDiceValue ?: it.displayedDiceValue,
+                displayedSecondDiceValue = if (outcome.state.nextRollType == NextRollType.BONUS_SINGLE) {
+                    null
+                } else {
+                    outcome.state.lastSecondDiceValue
+                }
+            )
+        }
         persistCurrentState(outcome.state)
 
         when (outcome) {
             is RollOutcome.RollAgainStacked -> {
-                resetTimerForNextRoll()
+                commitStateAndApplyTimerToUi(outcome.state)
+                val rolledText = outcome.state.rolledDice.joinToString(" & ")
+                showTopToast(
+                    text = if (isBot || autoPlayedOnTimeout) {
+                        "${outcome.state.activePlayer.nickname} rolled $rolledText — Bonus die!"
+                    } else {
+                        "Bonus roll! Tap the die"
+                    },
+                    tone = TopToastTone.NEUTRAL,
+                    durationMs = 1500L
+                )
                 if (isBot || autoPlayedOnTimeout) {
-                    delayWhileUnpaused(680L)
+                    delayWhileUnpaused(1250L)
                     executeDiceRollAndTurnFlow(isBot = isBot, autoPlayedOnTimeout = autoPlayedOnTimeout)
                 }
             }
 
             is RollOutcome.TripleSixCancelled -> {
-                showTopToast(
-                    text = "Three 6s — turn lost",
-                    tone = TopToastTone.TRIPLE_SIX
+                val (nextName, nextColor) = nextPlayerForSkip(outcome.state)
+                val msg = "3 sixes – turn lost! Next: $nextName"
+                val revealState = outcome.state.copy(lastEventMessage = msg)
+                turnStateMachine.onEvent(
+                    TurnTransitionEvent.RevealTurnEndStarted(
+                        state = revealState,
+                        reason = TurnEndRevealReason.TRIPLE_SIX,
+                        nowMs = System.currentTimeMillis()
+                    ),
+                    engine
                 )
-                delayWhileUnpaused(1100L)
+                turnTransitionCounter += 1
+                val banner = TurnTransitionBannerState(
+                    currentPlayerName = outcome.state.activePlayer.nickname,
+                    currentPlayerColor = outcome.state.activePlayer.color,
+                    diceValues = listOf(6, 6, 6),
+                    reasonText = "3 sixes – turn lost!",
+                    nextPlayerName = nextName,
+                    nextPlayerColor = nextColor,
+                    isTripleSix = true,
+                    durationMs = TURN_TRANSITION_DELAY_MS,
+                    triggerKey = turnTransitionCounter
+                )
+                _uiState.update {
+                    it.copy(
+                        gameState = revealState,
+                        isDiceRolling = false,
+                        isAnimatingMove = false,
+                        turnTransitionOverlay = banner
+                    )
+                }
+                try {
+                    delayWhileUnpaused(TURN_TRANSITION_DELAY_MS)
+                } catch (e: CancellationException) {
+                    _uiState.update { it.copy(turnTransitionOverlay = null) }
+                    throw e
+                }
                 val next = engine.advanceTurnAfterSkip(_uiState.value.gameState)
-                applyTurnTransitionSideEffects(next)
+                applyTurnTransitionSideEffects(next, fromRevealFinish = true)
                 scheduleBotTurnIfNeeded()
             }
 
             is RollOutcome.NoLegalMoves -> {
-                val activeName = outcome.state.activePlayer.nickname
-                showTopToast(
-                    text = "$activeName has no legal moves",
-                    tone = TopToastTone.NEUTRAL
+                val (nextName, nextColor) = nextPlayerForSkip(outcome.state)
+                val diceValues = outcome.state.rolledDice.ifEmpty {
+                    listOfNotNull(outcome.state.lastDiceValue, outcome.state.lastSecondDiceValue)
+                }
+                val reasonText = if (outcome.state.lastEventMessage.contains("No 6!", ignoreCase = true)) {
+                    "No 6!"
+                } else {
+                    "No legal moves!"
+                }
+                val baseMsg = outcome.state.lastEventMessage.ifBlank {
+                    val activeName = outcome.state.activePlayer.nickname
+                    val diceStr = diceValues.joinToString(" & ")
+                    "$activeName rolled $diceStr — $reasonText"
+                }
+                val msg = "$baseMsg Next: $nextName"
+                val revealState = outcome.state.copy(lastEventMessage = msg)
+                turnStateMachine.onEvent(
+                    TurnTransitionEvent.RevealTurnEndStarted(
+                        state = revealState,
+                        reason = TurnEndRevealReason.NO_LEGAL_MOVES,
+                        nowMs = System.currentTimeMillis()
+                    ),
+                    engine
                 )
-                delayWhileUnpaused(900L)
+                turnTransitionCounter += 1
+                val banner = TurnTransitionBannerState(
+                    currentPlayerName = outcome.state.activePlayer.nickname,
+                    currentPlayerColor = outcome.state.activePlayer.color,
+                    diceValues = diceValues,
+                    reasonText = reasonText,
+                    nextPlayerName = nextName,
+                    nextPlayerColor = nextColor,
+                    isTripleSix = false,
+                    durationMs = TURN_TRANSITION_DELAY_MS,
+                    triggerKey = turnTransitionCounter
+                )
+                _uiState.update {
+                    it.copy(
+                        gameState = revealState,
+                        isDiceRolling = false,
+                        isAnimatingMove = false,
+                        turnTransitionOverlay = banner
+                    )
+                }
+                try {
+                    delayWhileUnpaused(TURN_TRANSITION_DELAY_MS)
+                } catch (e: CancellationException) {
+                    _uiState.update { it.copy(turnTransitionOverlay = null) }
+                    throw e
+                }
                 val next = engine.advanceTurnAfterSkip(_uiState.value.gameState)
-                applyTurnTransitionSideEffects(next)
+                applyTurnTransitionSideEffects(next, fromRevealFinish = true)
                 scheduleBotTurnIfNeeded()
             }
 
             is RollOutcome.SingleLegalMove -> {
-                resetTimerForNextRoll()
-                delayWhileUnpaused(if (isBot) 760L else 300L)
-                val snap = _uiState.value.gameState
+                commitStateAndApplyTimerToUi(outcome.state)
+                // Give players time to clearly read the landed dice before auto-moving
+                delayWhileUnpaused(if (isBot) 1300L else 1100L)
+                var snap = _uiState.value.gameState
+                if ((isBot || autoPlayedOnTimeout) && snap.activePlayer.doubleDiceActive && botDecisionEngine is LudoBotBrain) {
+                    val diff = if (isBot) snap.activePlayer.setup.botDifficulty else BotDifficulty.HARD
+                    botDecisionEngine.chooseDoubleDiceTarget(snap, engine, diff)?.let { targetDie ->
+                        snap = applyBotDoubleDice(snap, targetDie)
+                    }
+                }
                 if (!snap.isMatchFinished && snap.phase == TurnPhase.AWAITING_MOVE && snap.legalMoves.isNotEmpty()) {
-                    val toPlay = snap.legalMoves.firstOrNull {
-                        it.color == outcome.move.color && it.tokenId == outcome.move.tokenId && it.dieValueUsed == outcome.move.dieValueUsed
-                    } ?: snap.legalMoves.first()
+                    if (!isBot && !autoPlayedOnTimeout && snap.activePlayer.doubleDiceActive) {
+                        return
+                    }
+                    val toPlay = matchLegalMove(snap.legalMoves, outcome.move)
+                        ?: snap.legalMoves.firstOrNull()
+                        ?: return
                     animateAndCommitMove(toPlay, autoChainOnTimeout = autoPlayedOnTimeout)
                     scheduleBotTurnIfNeeded()
                 }
             }
 
             is RollOutcome.MultipleLegalMoves -> {
-                resetTimerForNextRoll()
+                commitStateAndApplyTimerToUi(outcome.state)
                 if (isBot || autoPlayedOnTimeout) {
-                    delayWhileUnpaused(if (isBot) 860L else 320L)
-                    val snapshot = _uiState.value.gameState
+                    delayWhileUnpaused(if (isBot) 1300L else 700L)
+                    var snapshot = _uiState.value.gameState
                     val difficulty = if (isBot) snapshot.activePlayer.setup.botDifficulty else BotDifficulty.HARD
+                    if (!snapshot.isMatchFinished &&
+                        snapshot.phase == TurnPhase.AWAITING_MOVE &&
+                        snapshot.activePlayer.doubleDiceActive &&
+                        botDecisionEngine is LudoBotBrain
+                    ) {
+                        botDecisionEngine.chooseDoubleDiceTarget(snapshot, engine, difficulty)?.let { targetDie ->
+                            snapshot = applyBotDoubleDice(snapshot, targetDie)
+                        }
+                    }
                     if (!snapshot.isMatchFinished &&
                         snapshot.phase == TurnPhase.AWAITING_MOVE &&
                         snapshot.legalMoves.isNotEmpty()
@@ -735,10 +1169,10 @@ class GameViewModel(
                         scheduleBotTurnIfNeeded()
                     }
                 } else {
-                    // Auto-move when all tokens are in base and a 6 is rolled (equivalent base exits)
+                    // Auto-move when all tokens are in base and a 6 is rolled (skipped if Double Dice ready)
                     val autoMove = TokenMoveOptionResolver.findAutoMove(outcome.state)
                     if (autoMove != null) {
-                        delayWhileUnpaused(300L)
+                        delayWhileUnpaused(1100L)
                         val snap = _uiState.value.gameState
                         val verified = TokenMoveOptionResolver.findAutoMove(snap)
                         if (verified != null && !_uiState.value.isAnimatingMove) {
@@ -776,85 +1210,104 @@ class GameViewModel(
         val tokenRef = TokenRef(move.color, move.tokenId)
         var prevProgress = move.fromProgress
         var prevWrap51 = move.fromOuterWrap51
+        turnStateMachine.onEvent(
+            TurnTransitionEvent.MoveAnimationStarted(_uiState.value.gameState, System.currentTimeMillis()),
+            engine
+        )
 
-        // Square-by-square hop (~110 ms per step) with small arc and soft tick
-        for (step in move.stepPath) {
-            val (fromR, fromC) = LudoBoardGeometry.tokenBoardPosition(
-                move.color, move.tokenId, prevProgress, prevWrap51
-            )
-            val (toR, toC) = LudoBoardGeometry.tokenBoardPosition(
-                move.color, move.tokenId, step.progress, step.outerWrap51
-            )
+        val prevState: GameState
+        val outcome: MoveOutcome
+        val resolvedMove: LegalMove
+        try {
+            // Square-by-square hop (~110 ms per step) with small arc and soft tick
+            for (step in move.stepPath) {
+                val (fromR, fromC) = LudoBoardGeometry.tokenBoardPosition(
+                    move.color, move.tokenId, prevProgress, prevWrap51
+                )
+                val (toR, toC) = LudoBoardGeometry.tokenBoardPosition(
+                    move.color, move.tokenId, step.progress, step.outerWrap51
+                )
 
-            soundManager.playTokenMove()
+                soundManager.playTokenMove()
 
-            val subFrames = 6
-            val stepDurationMs = when {
-                move.leavesBase -> 145L
-                move.stepPath.size > 6 -> 86L
-                else -> 110L
-            }
-            val frameDelay = (stepDurationMs / subFrames).coerceAtLeast(12L)
-            for (f in 1..subFrames) {
-                val t = f.toFloat() / subFrames
-                val arc = kotlin.math.sin(t * Math.PI).toFloat()
-                val interpR = fromR + (toR - fromR) * t - arc * 0.24f
-                val interpC = fromC + (toC - fromC) * t
-                _uiState.update {
-                    it.copy(
-                        isAnimatingMove = true,
-                        animatingToken = tokenRef,
-                        animatingRow = interpR,
-                        animatingCol = interpC,
-                        hopScale = 1f + arc * 0.28f
-                    )
+                val subFrames = 6
+                val stepDurationMs = when {
+                    move.leavesBase -> 145L
+                    move.stepPath.size > 6 -> 86L
+                    else -> 110L
                 }
-                delay(frameDelay)
+                val frameDelay = (stepDurationMs / subFrames).coerceAtLeast(12L)
+                for (f in 1..subFrames) {
+                    val t = f.toFloat() / subFrames
+                    val arc = kotlin.math.sin(t * Math.PI).toFloat()
+                    val interpR = fromR + (toR - fromR) * t - arc * 0.24f
+                    val interpC = fromC + (toC - fromC) * t
+                    _uiState.update {
+                        it.copy(
+                            isAnimatingMove = true,
+                            animatingToken = tokenRef,
+                            animatingRow = interpR,
+                            animatingCol = interpC,
+                            hopScale = 1f + arc * 0.28f
+                        )
+                    }
+                    delay(frameDelay)
+                }
+                prevProgress = step.progress
+                prevWrap51 = step.outerWrap51
             }
-            prevProgress = step.progress
-            prevWrap51 = step.outerWrap51
-        }
 
-        // Smooth curved Arrow shortcut slide (Arrow mode)
-        val arrowDest = move.arrowToTrackIndex
-        if (arrowDest != null) {
-            val (startR, startC) = LudoBoardGeometry.tokenBoardPosition(
-                move.color, move.tokenId, prevProgress, prevWrap51
-            )
-            val (destR, destC) = LudoBoardGeometry.outerTrackCenter(arrowDest)
-            soundManager.playPowerUpActivate(PowerUpType.ROCKET)
-            hapticsManager.vibratePowerUpActivate(PowerUpType.ROCKET)
-            animateCurvedGlide(
-                tokenRef = tokenRef,
-                startR = startR,
-                startC = startC,
-                destR = destR,
-                destC = destC,
-                frames = 12,
-                frameDelayMs = 22L,
-                bowTowardCenter = true
-            )
-        }
-
-        // Portal teleport animation (Chaos mode)
-        val portalDest = move.teleportedToTrackIndex
-        if (portalDest != null) {
-            val (destR, destC) = LudoBoardGeometry.outerTrackCenter(portalDest)
-            soundManager.playTokenHome()
-            _uiState.update {
-                it.copy(
-                    animatingRow = destR,
-                    animatingCol = destC,
-                    hopScale = 1.42f
+            // Smooth curved Arrow shortcut slide (Arrow mode)
+            val arrowDest = move.arrowToTrackIndex
+            if (arrowDest != null) {
+                val (startR, startC) = LudoBoardGeometry.tokenBoardPosition(
+                    move.color, move.tokenId, prevProgress, prevWrap51
+                )
+                val (destR, destC) = LudoBoardGeometry.outerTrackCenter(arrowDest)
+                soundManager.playPowerUpActivate(PowerUpType.ROCKET)
+                hapticsManager.vibratePowerUpActivate(PowerUpType.ROCKET)
+                animateCurvedGlide(
+                    tokenRef = tokenRef,
+                    startR = startR,
+                    startC = startC,
+                    destR = destR,
+                    destC = destC,
+                    frames = 12,
+                    frameDelayMs = 22L,
+                    bowTowardCenter = true
                 )
             }
-            delay(170L)
-        }
 
-        // Commit move to pure deterministic engine so Rocket boost & final outcomes are known
-        val prevState = _uiState.value.gameState
-        val outcome = engine.applyMove(prevState, move)
-        val resolvedMove = outcome.move
+            // Portal teleport animation (Chaos mode)
+            val portalDest = move.teleportedToTrackIndex
+            if (portalDest != null) {
+                val (destR, destC) = LudoBoardGeometry.outerTrackCenter(portalDest)
+                soundManager.playTokenHome()
+                _uiState.update {
+                    it.copy(
+                        animatingRow = destR,
+                        animatingCol = destC,
+                        hopScale = 1.42f
+                    )
+                }
+                delay(170L)
+            }
+
+            // Commit move to pure deterministic engine so Rocket boost & final outcomes are known
+            prevState = _uiState.value.gameState
+            outcome = engine.applyMove(prevState, move)
+            resolvedMove = outcome.move
+        } catch (e: CancellationException) {
+            _uiState.update {
+                it.copy(
+                    isAnimatingMove = false,
+                    animatingToken = null,
+                    flyingCapturedTokens = emptyList(),
+                    hopScale = 1f
+                )
+            }
+            throw e
+        }
 
         // Smooth Rocket glide if Magic Rocket launched the token forward
         if (outcome.rocketBoostSteps > 0 && outcome.triggeredBomb == null) {
@@ -916,7 +1369,8 @@ class GameViewModel(
             val pickerName = prevState.activePlayer.nickname
             val (toastText, toastTone) = when (pickedUp) {
                 PowerUpType.ROCKET -> "$pickerName Rocket +${outcome.rocketBoostSteps}!" to TopToastTone.MAGIC_ROCKET
-                PowerUpType.GOLDEN_DICE -> "$pickerName got Golden Dice (next roll 6)!" to TopToastTone.MAGIC_GOLDEN
+                PowerUpType.DOUBLE_DICE -> "$pickerName got Double Dice (2× one die)!" to TopToastTone.MAGIC_DOUBLE
+                PowerUpType.GOLDEN_DICE -> "$pickerName got Golden Dice (guaranteed 6)!" to TopToastTone.MAGIC_GOLDEN
                 PowerUpType.SHIELD -> "$pickerName shielded for 2 turns!" to TopToastTone.MAGIC_SHIELD
                 PowerUpType.BOMB_TRAP -> if (outcome.awaitingBombPlacement) {
                     "Bomb Trap — tap a glowing square ahead!" to TopToastTone.MAGIC_BOMB
@@ -928,7 +1382,8 @@ class GameViewModel(
         }
 
         // Capture impact flash + sound + captured token(s) flying back to base
-        if (resolvedMove.capturedTokens.isNotEmpty()) {
+        val firstCaptured = resolvedMove.capturedTokens.firstOrNull()
+        if (firstCaptured != null) {
             val (hitR, hitC) = LudoBoardGeometry.tokenBoardPosition(
                 move.color, move.tokenId, resolvedMove.toProgress, resolvedMove.toOuterWrap51
             )
@@ -937,7 +1392,7 @@ class GameViewModel(
             _uiState.update {
                 it.copy(
                     captureBurst = CaptureBurstState(
-                        color = resolvedMove.capturedTokens.first().color,
+                        color = firstCaptured.color,
                         row = hitR,
                         col = hitC,
                         triggerKey = (it.captureBurst?.triggerKey ?: 0) + 1
@@ -977,8 +1432,13 @@ class GameViewModel(
         if (outcome.state.isMatchFinished) {
             timerJob?.cancel()
             timedClockJob?.cancel()
+            turnStateMachine.onEvent(
+                TurnTransitionEvent.StateCommitted(outcome.state, System.currentTimeMillis()),
+                engine
+            )
             soundManager.playWin()
             hapticsManager.vibrateWin()
+            pendingTurnEndNextState = null
             _uiState.update {
                 it.copy(
                     gameState = outcome.state,
@@ -987,6 +1447,7 @@ class GameViewModel(
                     flyingCapturedTokens = emptyList(),
                     hopScale = 1f,
                     powerUpTargeting = null,
+                    turnTransitionOverlay = null,
                     allTokensHomeCelebration = celebration ?: it.allTokensHomeCelebration
                 )
             }
@@ -994,7 +1455,7 @@ class GameViewModel(
         } else if (outcome.awaitingBombPlacement) {
             val pending = outcome.state.powerUpState.pendingBombPlacement
             val isBotPlayer = outcome.state.activePlayer.setup.isBot
-            resetTimerForNextRoll()
+            val timerSnap = commitStateAndSyncTimer(outcome.state)
             _uiState.update {
                 it.copy(
                     gameState = outcome.state,
@@ -1002,6 +1463,8 @@ class GameViewModel(
                     animatingToken = null,
                     flyingCapturedTokens = emptyList(),
                     hopScale = 1f,
+                    remainingSeconds = timerSnap?.remainingSeconds ?: it.remainingSeconds,
+                    timerProgress = timerSnap?.progress ?: it.timerProgress,
                     powerUpTargeting = if (!isBotPlayer && pending != null) {
                         PowerUpTargetingState.BombPlacement(pending.validTrackIndices.toSet())
                     } else null,
@@ -1025,7 +1488,7 @@ class GameViewModel(
                 soundManager.playWin()
                 hapticsManager.vibrateWin()
             }
-            resetTimerForNextRoll()
+            val timerSnap = commitStateAndSyncTimer(outcome.state)
             _uiState.update {
                 it.copy(
                     gameState = outcome.state,
@@ -1033,6 +1496,8 @@ class GameViewModel(
                     animatingToken = null,
                     flyingCapturedTokens = emptyList(),
                     hopScale = 1f,
+                    remainingSeconds = timerSnap?.remainingSeconds ?: it.remainingSeconds,
+                    timerProgress = timerSnap?.progress ?: it.timerProgress,
                     powerUpTargeting = null,
                     allTokensHomeCelebration = celebration ?: it.allTokensHomeCelebration
                 )
@@ -1046,13 +1511,95 @@ class GameViewModel(
                 soundManager.playWin()
                 hapticsManager.vibrateWin()
             }
-            applyTurnTransitionSideEffects(
-                nextState = outcome.state,
-                chaosEvent = outcome.triggeredChaosEvent,
-                eliminatedColor = outcome.eliminatedPlayer,
-                celebration = celebration
+            if (outcome.state.activePlayerIndex != prevState.activePlayerIndex) {
+                revealTurnCompleteAndCommit(
+                    prevState = prevState,
+                    nextState = outcome.state,
+                    reasonText = "Turn complete",
+                    chaosEvent = outcome.triggeredChaosEvent,
+                    eliminatedColor = outcome.eliminatedPlayer,
+                    celebration = celebration
+                )
+            } else {
+                applyTurnTransitionSideEffects(
+                    nextState = outcome.state,
+                    chaosEvent = outcome.triggeredChaosEvent,
+                    eliminatedColor = outcome.eliminatedPlayer,
+                    celebration = celebration
+                )
+            }
+        }
+    }
+
+    private suspend fun revealTurnCompleteAndCommit(
+        prevState: GameState,
+        nextState: GameState,
+        reasonText: String,
+        chaosEvent: ChaosEventType? = null,
+        eliminatedColor: PlayerColor? = null,
+        celebration: AllTokensHomeCelebrationState? = null
+    ) {
+        val diceValues = prevState.rolledDice.ifEmpty {
+            listOfNotNull(prevState.lastDiceValue, prevState.lastSecondDiceValue)
+        }
+        val revealDisplayState = nextState.copy(
+            activePlayerIndex = prevState.activePlayerIndex,
+            phase = TurnPhase.NO_LEGAL_MOVES,
+            rolledDice = diceValues,
+            lastDiceValue = prevState.lastDiceValue ?: diceValues.firstOrNull(),
+            lastSecondDiceValue = prevState.lastSecondDiceValue ?: diceValues.getOrNull(1),
+            legalMoves = emptyList(),
+            lastEventMessage = "$reasonText · Next: ${nextState.activePlayer.nickname}"
+        )
+        pendingTurnEndNextState = nextState
+        turnStateMachine.onEvent(
+            TurnTransitionEvent.RevealTurnEndStarted(
+                state = revealDisplayState,
+                reason = TurnEndRevealReason.TURN_COMPLETE,
+                nowMs = System.currentTimeMillis()
+            ),
+            engine
+        )
+        turnTransitionCounter += 1
+        val banner = TurnTransitionBannerState(
+            currentPlayerName = prevState.activePlayer.nickname,
+            currentPlayerColor = prevState.activePlayer.color,
+            diceValues = diceValues,
+            reasonText = reasonText,
+            nextPlayerName = nextState.activePlayer.nickname,
+            nextPlayerColor = nextState.activePlayer.color,
+            isTripleSix = false,
+            durationMs = TURN_TRANSITION_DELAY_MS,
+            triggerKey = turnTransitionCounter
+        )
+        _uiState.update {
+            it.copy(
+                gameState = revealDisplayState,
+                isDiceRolling = false,
+                isAnimatingMove = false,
+                animatingToken = null,
+                flyingCapturedTokens = emptyList(),
+                hopScale = 1f,
+                powerUpTargeting = null,
+                turnTransitionOverlay = banner,
+                allTokensHomeCelebration = celebration ?: it.allTokensHomeCelebration
             )
         }
+        try {
+            delayWhileUnpaused(TURN_TRANSITION_DELAY_MS)
+        } catch (e: CancellationException) {
+            pendingTurnEndNextState = null
+            _uiState.update { it.copy(turnTransitionOverlay = null) }
+            throw e
+        }
+        pendingTurnEndNextState = null
+        applyTurnTransitionSideEffects(
+            nextState = nextState,
+            chaosEvent = chaosEvent,
+            eliminatedColor = eliminatedColor,
+            celebration = celebration,
+            fromRevealFinish = true
+        )
     }
 
     private suspend fun animateCurvedGlide(
@@ -1124,7 +1671,7 @@ class GameViewModel(
         if (current.isMatchFinished || current.phase != TurnPhase.AWAITING_MOVE) return
         val isBotTurn = current.activePlayer.setup.isBot
         if (isBotTurn || autoChainOnTimeout) {
-            delayWhileUnpaused(if (isBotTurn) 720L else 320L)
+            delayWhileUnpaused(if (isBotTurn) 950L else 500L)
             val snapshot = _uiState.value.gameState
             if (!snapshot.isMatchFinished &&
                 snapshot.phase == TurnPhase.AWAITING_MOVE &&
@@ -1132,7 +1679,7 @@ class GameViewModel(
             ) {
                 val diff = if (isBotTurn) snapshot.activePlayer.setup.botDifficulty else BotDifficulty.HARD
                 val nextMove = if (snapshot.legalMoves.size == 1) {
-                    snapshot.legalMoves.first()
+                    snapshot.legalMoves.firstOrNull() ?: return
                 } else {
                     botDecisionEngine.chooseMove(
                         state = snapshot,
@@ -1146,7 +1693,7 @@ class GameViewModel(
         } else {
             val autoMove = TokenMoveOptionResolver.findAutoMove(current)
             if (autoMove != null) {
-                delayWhileUnpaused(300L)
+                delayWhileUnpaused(850L)
                 val snapshot = _uiState.value.gameState
                 val verified = TokenMoveOptionResolver.findAutoMove(snapshot)
                 if (verified != null && !_uiState.value.isAnimatingMove) {
@@ -1164,7 +1711,7 @@ class GameViewModel(
         topToastCounter += 1
         val key = topToastCounter
         topToastJob?.cancel()
-        topToastJob = viewModelScope.launch {
+        topToastJob = viewModelScope.launch(exceptionHandler("showTopToast")) {
             _uiState.update {
                 it.copy(
                     topToast = TopToastMessage(
@@ -1194,7 +1741,7 @@ class GameViewModel(
         powerUpBannerCounter += 1
         val key = powerUpBannerCounter
         powerUpBannerJob?.cancel()
-        powerUpBannerJob = viewModelScope.launch {
+        powerUpBannerJob = viewModelScope.launch(exceptionHandler("showPowerUpBanner")) {
             _uiState.update {
                 it.copy(
                     activePowerUpBanner = PowerUpBannerState(
@@ -1216,47 +1763,89 @@ class GameViewModel(
         }
     }
 
+    private fun commitStateAndSyncTimer(
+        state: GameState,
+        fromRevealFinish: Boolean = false
+    ): com.example.engine.TurnTimerSnapshot? {
+        val nowMs = System.currentTimeMillis()
+        val event = if (fromRevealFinish) {
+            TurnTransitionEvent.RevealTurnEndFinished(state, nowMs)
+        } else {
+            TurnTransitionEvent.StateCommitted(state, nowMs)
+        }
+        val transition = turnStateMachine.onEvent(event, engine)
+        return if (transition.shouldResetTimer) {
+            turnTimer.resetForTurn(
+                turnKey = transition.turnId,
+                totalSeconds = state.turnTimerSeconds
+            )
+        } else {
+            null
+        }
+    }
+
+    private fun commitStateAndApplyTimerToUi(state: GameState) {
+        val snap = commitStateAndSyncTimer(state) ?: return
+        _uiState.update {
+            it.copy(
+                remainingSeconds = snap.remainingSeconds,
+                timerProgress = snap.progress
+            )
+        }
+    }
+
     private fun applyTurnTransitionSideEffects(
         nextState: GameState,
         chaosEvent: ChaosEventType? = null,
         eliminatedColor: PlayerColor? = null,
-        celebration: AllTokensHomeCelebrationState? = null
+        celebration: AllTokensHomeCelebrationState? = null,
+        fromRevealFinish: Boolean = false
     ) {
+        val safeNext = engine.validateAndRepairState(nextState)
         val prevAnnouncementId = _uiState.value.gameState.chaosState.announcementId
-        val newAnnouncementId = nextState.chaosState.announcementId
+        val newAnnouncementId = safeNext.chaosState.announcementId
         val resolvedChaos = chaosEvent
-            ?: if (newAnnouncementId > prevAnnouncementId) nextState.chaosState.activeAnnouncement else null
+            ?: if (newAnnouncementId > prevAnnouncementId) safeNext.chaosState.activeAnnouncement else null
 
         val prevElimCount = _uiState.value.gameState.eliminatedOrder.size
         val resolvedElim = eliminatedColor
-            ?: if (nextState.eliminatedOrder.size > prevElimCount) nextState.eliminatedOrder.lastOrNull() else null
+            ?: if (safeNext.eliminatedOrder.size > prevElimCount) safeNext.eliminatedOrder.lastOrNull() else null
 
-        resetTimerForNextRoll()
+        val timerSnap = commitStateAndSyncTimer(safeNext, fromRevealFinish = fromRevealFinish)
+        pendingTurnEndNextState = null
         _uiState.update {
             it.copy(
-                gameState = nextState,
+                gameState = safeNext,
                 isDiceRolling = false,
                 isAnimatingMove = false,
                 animatingToken = null,
+                flyingCapturedTokens = emptyList(),
                 hopScale = 1f,
-                displayedSecondDiceValue = null,
+                remainingSeconds = timerSnap?.remainingSeconds ?: it.remainingSeconds,
+                timerProgress = timerSnap?.progress ?: it.timerProgress,
+                displayedSecondDiceValue = if (safeNext.nextRollType == NextRollType.BONUS_SINGLE) {
+                    null
+                } else {
+                    safeNext.lastSecondDiceValue ?: if (currentRuleSet.diceCount >= 2) 6 else null
+                },
                 powerUpTargeting = null,
+                turnTransitionOverlay = null,
                 allTokensHomeCelebration = celebration ?: it.allTokensHomeCelebration
             )
         }
-        persistCurrentState(nextState)
+        persistCurrentState(safeNext)
 
         if (resolvedChaos != null) {
             soundManager.playTokenHome()
             hapticsManager.vibrateCapture()
             showTopToast(
-                text = "${resolvedChaos.title} ${nextState.chaosState.announcementDetail}",
+                text = "${resolvedChaos.title} ${safeNext.chaosState.announcementDetail}",
                 tone = TopToastTone.CHAOS
             )
         } else if (resolvedElim != null) {
             soundManager.playCapture()
             hapticsManager.vibrateCapture()
-            val elimName = nextState.playerByColor(resolvedElim)?.nickname ?: resolvedElim.displayName
+            val elimName = safeNext.playerByColor(resolvedElim)?.nickname ?: resolvedElim.displayName
             showTopToast(
                 text = "$elimName eliminated!",
                 tone = TopToastTone.ELIMINATION
@@ -1264,68 +1853,121 @@ class GameViewModel(
         }
     }
 
-    private fun resetTimerForNextRoll() {
-        val timerSec = _uiState.value.gameState.turnTimerSeconds.coerceAtLeast(0)
-        remainingMs = timerSec * 1000L
-        lastWarnedSecond = -1
-        _uiState.update {
-            it.copy(
-                remainingSeconds = timerSec,
-                timerProgress = 1f
-            )
-        }
-    }
-
     /**
-     * Turn timer loop: respects Off (0s) / 10s / 15s / 20s.
-     * On timeout: auto-rolls or auto-plays the best legal move via the bot brain,
-     * keeping the human in full control of their seat (NO bot takeover).
+     * Unified turn timer & stuck-state watchdog loop.
+     * - Always runs while the match is active (even when turn timer is Off) so the
+     *   [TurnStateMachine] watchdog detects and recovers any stuck animation/reveal/phase.
+     * - Delegates countdown, pause preservation, 3-2-1 warnings, and timeout dispatch
+     *   with retry backoff to [TurnTimerController].
      */
     private fun startTimerLoop() {
         timerJob?.cancel()
-        timerJob = viewModelScope.launch {
+        timerJob = viewModelScope.launch(exceptionHandler("startTimerLoop")) {
             val tickMs = 100L
             while (true) {
                 delay(tickMs)
                 val s = _uiState.value
                 val gs = s.gameState
                 if (gs.isMatchFinished) break
-                val totalSeconds = gs.turnTimerSeconds
-                if (totalSeconds <= 0) break
 
-                val timerPaused = s.isPaused ||
+                val nowMs = System.currentTimeMillis()
+                val userOverlayPaused = s.isPaused ||
                     s.isGuideOverlayVisible ||
                     s.allTokensHomeCelebration != null ||
+                    s.activeChaosBanner != null ||
+                    s.eliminatedBannerColor != null
+
+                if (!userOverlayPaused) {
+                    val watchdogRes = turnStateMachine.onEvent(
+                        TurnTransitionEvent.WatchdogTick(
+                            state = gs,
+                            isUiDiceRolling = s.isDiceRolling,
+                            isUiAnimatingMove = s.isAnimatingMove,
+                            nowMs = nowMs
+                        ),
+                        engine
+                    )
+                    val recovery = watchdogRes.recoveryAction
+                    if (recovery != null) {
+                        handleWatchdogRecovery(recovery, watchdogRes.turnId)
+                        continue
+                    }
+                }
+
+                val totalSeconds = gs.turnTimerSeconds
+                if (totalSeconds <= 0) continue
+
+                val timerPaused = userOverlayPaused ||
                     s.isDiceRolling ||
                     s.isAnimatingMove ||
-                    s.activeChaosBanner != null ||
-                    s.eliminatedBannerColor != null ||
+                    s.turnTransitionOverlay != null ||
+                    turnStateMachine.state.isTimerPaused ||
                     gs.phase == TurnPhase.NO_LEGAL_MOVES ||
                     gs.phase == TurnPhase.TURN_CANCELLED_TRIPLE_SIX
 
-                if (timerPaused) continue
+                val snap = turnTimer.tick(
+                    deltaMs = tickMs,
+                    isPaused = timerPaused,
+                    nowMs = nowMs
+                )
 
-                remainingMs = (remainingMs - tickMs).coerceAtLeast(0L)
-                val totalMs = totalSeconds * 1000L
-                val wholeSecs = ((remainingMs + 999L) / 1000L).toInt().coerceIn(0, totalSeconds)
-                val progress = (remainingMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
-
-                if (wholeSecs in 1..3 && wholeSecs != lastWarnedSecond) {
-                    lastWarnedSecond = wholeSecs
+                if (snap.warningSecondTriggered != null) {
                     soundManager.playTimerWarning()
                 }
 
-                if (remainingMs <= 0L) {
-                    resetTimerForNextRoll()
-                    handleTurnTimerAutoPlay()
-                } else {
-                    _uiState.update {
+                _uiState.update {
+                    if (it.remainingSeconds != snap.remainingSeconds || it.timerProgress != snap.progress) {
                         it.copy(
-                            remainingSeconds = wholeSecs,
-                            timerProgress = progress
+                            remainingSeconds = snap.remainingSeconds,
+                            timerProgress = snap.progress
                         )
-                    }
+                    } else it
                 }
+
+                if (snap.shouldTriggerTimeout) {
+                    handleTurnTimerAutoPlay()
+                }
+            }
+        }
+    }
+
+    private fun handleWatchdogRecovery(
+        recovery: StuckStateRecoveryAction,
+        recoveredTurnId: Long
+    ) {
+        val currentState = _uiState.value.gameState
+        when (recovery) {
+            is StuckStateRecoveryAction.ClearStuckRollAnimation,
+            is StuckStateRecoveryAction.ClearStuckMoveAnimation -> {
+                val snap = turnTimer.resetForTurn(recoveredTurnId, currentState.turnTimerSeconds)
+                _uiState.update {
+                    it.copy(
+                        isDiceRolling = false,
+                        isAnimatingMove = false,
+                        animatingToken = null,
+                        flyingCapturedTokens = emptyList(),
+                        hopScale = 1f,
+                        turnTransitionOverlay = null,
+                        remainingSeconds = snap.remainingSeconds,
+                        timerProgress = snap.progress
+                    )
+                }
+                scheduleBotTurnIfNeeded()
+            }
+
+            is StuckStateRecoveryAction.FinishStuckReveal,
+            is StuckStateRecoveryAction.AdvanceStalledTurn -> {
+                turnActionJob?.cancel()
+                val next = pendingTurnEndNextState ?: engine.advanceTurnAfterSkip(currentState)
+                pendingTurnEndNextState = null
+                applyTurnTransitionSideEffects(next, fromRevealFinish = true)
+                scheduleBotTurnIfNeeded()
+            }
+
+            is StuckStateRecoveryAction.RepairCorruptGameState -> {
+                turnActionJob?.cancel()
+                applyTurnTransitionSideEffects(recovery.repairedState)
+                scheduleBotTurnIfNeeded()
             }
         }
     }
@@ -1335,7 +1977,7 @@ class GameViewModel(
         if (snapshot.isMatchFinished) return
         turnActionJob?.cancel()
         botTurnJob?.cancel()
-        turnActionJob = viewModelScope.launch {
+        turnActionJob = viewModelScope.launch(exceptionHandler("handleTurnTimerAutoPlay")) {
             when (snapshot.phase) {
                 TurnPhase.AWAITING_ROLL -> {
                     executeDiceRollAndTurnFlow(
@@ -1354,6 +1996,10 @@ class GameViewModel(
                             difficulty = BotDifficulty.HARD
                         )
                         commitPendingBombPlacement(bestSquare)
+                    } else {
+                        val next = engine.advanceTurnAfterSkip(snapshot)
+                        applyTurnTransitionSideEffects(next)
+                        scheduleBotTurnIfNeeded()
                     }
                 }
 
@@ -1374,14 +2020,21 @@ class GameViewModel(
                     }
                 }
 
-                else -> Unit
+                TurnPhase.NO_LEGAL_MOVES,
+                TurnPhase.TURN_CANCELLED_TRIPLE_SIX -> {
+                    val next = engine.advanceTurnAfterSkip(snapshot)
+                    applyTurnTransitionSideEffects(next, fromRevealFinish = true)
+                    scheduleBotTurnIfNeeded()
+                }
+
+                TurnPhase.MATCH_FINISHED -> Unit
             }
         }
     }
 
     private fun startTimedMatchClockLoop() {
         timedClockJob?.cancel()
-        timedClockJob = viewModelScope.launch {
+        timedClockJob = viewModelScope.launch(exceptionHandler("startTimedMatchClockLoop")) {
             while (true) {
                 delay(1000L)
                 val s = _uiState.value
@@ -1395,19 +2048,23 @@ class GameViewModel(
                     botTurnJob?.cancel()
                     soundManager.playWin()
                     hapticsManager.vibrateWin()
+                    pendingTurnEndNextState = null
                     _uiState.update {
                         it.copy(
                             gameState = ticked,
                             isAnimatingMove = false,
                             isDiceRolling = false,
                             animatingToken = null,
-                            powerUpTargeting = null
+                            powerUpTargeting = null,
+                            turnTransitionOverlay = null
                         )
                     }
+                    syncCrashSnapshot(ticked)
                     clearSavedState()
                     break
                 } else {
                     _uiState.update { it.copy(gameState = ticked) }
+                    syncCrashSnapshot(ticked)
                 }
             }
         }
@@ -1427,14 +2084,16 @@ class GameViewModel(
     class Factory(
         private val soundManager: SoundManager,
         private val hapticsManager: LudoHapticsManager,
-        private val savedGameRepository: SavedGameRepository? = null
+        private val savedGameRepository: SavedGameRepository? = null,
+        private val crashLogger: (Throwable, String) -> Unit = { _, _ -> }
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return GameViewModel(
                 soundManager = soundManager,
                 hapticsManager = hapticsManager,
-                savedGameRepository = savedGameRepository
+                savedGameRepository = savedGameRepository,
+                crashLogger = crashLogger
             ) as T
         }
     }

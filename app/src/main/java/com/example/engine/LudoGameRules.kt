@@ -34,8 +34,8 @@ interface LudoRuleSet {
 data class ComposedRuleSet(
     override val modeId: GameModeId,
     override val matchFormat: MatchFormat = MatchFormat.FOUR_PLAYERS,
-    override val diceCount: Int = 1,
-    override val rollStackingEnabled: Boolean = true,
+    override val diceCount: Int = 2,
+    override val rollStackingEnabled: Boolean = false,
     override val tokensPerPlayer: Int = 4,
     override val startingTokensOnTrack: Int = 0,
     override val entryRolls: Set<Int> = setOf(6),

@@ -187,9 +187,9 @@ fun ModeSelectionScreen(
                     }
                 }
 
-                // 3. "Players" segmented control (1v1 / 4 Players / 2v2 Team)
+                // 3. "Match Style" segmented control (Standard 2-4 Players vs 2v2 Team)
                 Text(
-                    text = "Players",
+                    text = "Match Style",
                     style = MaterialTheme.typography.titleMedium,
                     color = theme.text,
                     fontWeight = FontWeight.Bold,
@@ -203,38 +203,54 @@ fun ModeSelectionScreen(
                     shape = RoundedCornerShape(16.dp),
                     color = theme.surface
                 ) {
+                    val isTeamSelected = selectedFormat == MatchFormat.TEAMS_2V2
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        MatchFormat.entries.forEach { format ->
-                            val allowed = format.playerCount in selectedMode.minPlayers..selectedMode.maxPlayers
-                            val chosen = selectedFormat == format
-                            Surface(
-                                onClick = { if (allowed) selectedFormat = format },
-                                enabled = allowed,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp)
-                                    .testTag("mode_format_${format.name.lowercase()}"),
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (chosen) theme.primaryActionBg else Color.Transparent
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = format.label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = when {
-                                            !allowed -> theme.surfaceMutedText.copy(alpha = 0.45f)
-                                            chosen -> theme.onPrimaryAction
-                                            else -> theme.surfaceText
-                                        },
-                                        maxLines = 1
-                                    )
+                        Surface(
+                            onClick = {
+                                if (isTeamSelected) {
+                                    selectedFormat = MatchFormat.FOUR_PLAYERS
                                 }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("mode_format_standard"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (!isTeamSelected) theme.primaryActionBg else Color.Transparent
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "2–4 Players",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (!isTeamSelected) theme.onPrimaryAction else theme.surfaceText,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { selectedFormat = MatchFormat.TEAMS_2V2 },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("mode_format_teams_2v2"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isTeamSelected) theme.primaryActionBg else Color.Transparent
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = MatchFormat.TEAMS_2V2.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isTeamSelected) theme.onPrimaryAction else theme.surfaceText,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }

@@ -58,7 +58,7 @@ class LudoBotBrainTest {
     }
 
     @Test
-    fun `easy bot always returns a valid legal move from stacked tray`() {
+    fun `easy bot always returns a valid legal move from two-dice roll`() {
         val state = engine.createGame(
             listOf(
                 PlayerSetup(0, "Bot", PlayerColor.RED, PlayerControllerType.BOT, BotDifficulty.EASY),
@@ -67,11 +67,15 @@ class LudoBotBrainTest {
             mode = GameModeId.CLASSIC,
             matchFormat = MatchFormat.ONE_VS_ONE
         )
-        // Roll 6 (stacks), then roll 2 -> tray [6, 2], all 4 tokens can exit base with 6
-        val r1 = engine.applyDiceRoll(state, 6) as RollOutcome.RollAgainStacked
-        val r2 = engine.applyDiceRoll(r1.state, 2) as RollOutcome.MultipleLegalMoves
-        val chosen = botBrain.chooseMove(r2.state, classicRules, r2.moves, BotDifficulty.EASY)
-        assertTrue(chosen in r2.moves)
+        // Opening two-dice roll (6, 2) -> grants bonus single die before moving -> bonus (4) pools [6, 2, 4]
+        val open = engine.applyRoll(state, listOf(6, 2)) as RollOutcome.RollAgainStacked
+        val r = engine.applyRoll(open.state, listOf(4)) as RollOutcome.MultipleLegalMoves
+        val chosen = botBrain.chooseMove(r.state, classicRules, r.moves, BotDifficulty.EASY)
+        assertTrue(chosen in r.moves)
+        assertEquals(
+            listOf(PlayerColor.RED, PlayerColor.GREEN, PlayerColor.YELLOW),
+            MatchSeatPlanner.colorsForPlayerCount(3)
+        )
     }
 
     @Test

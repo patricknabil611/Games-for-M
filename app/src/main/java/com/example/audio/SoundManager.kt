@@ -157,6 +157,7 @@ open class SoundManager(
     fun playPowerUpPickup(type: PowerUpType) {
         val effect = when (type) {
             PowerUpType.ROCKET -> SoundEffect.DOUBLE_DICE_ACTIVATE
+            PowerUpType.DOUBLE_DICE -> SoundEffect.DOUBLE_DICE_PICKUP
             PowerUpType.GOLDEN_DICE -> SoundEffect.DOUBLE_DICE_PICKUP
             PowerUpType.SHIELD -> SoundEffect.SHIELD_PICKUP
             PowerUpType.BOMB_TRAP -> SoundEffect.BOMB_PICKUP
@@ -167,6 +168,7 @@ open class SoundManager(
     fun playPowerUpActivate(type: PowerUpType) {
         val effect = when (type) {
             PowerUpType.ROCKET -> SoundEffect.DOUBLE_DICE_ACTIVATE
+            PowerUpType.DOUBLE_DICE -> SoundEffect.DOUBLE_DICE_ACTIVATE
             PowerUpType.GOLDEN_DICE -> SoundEffect.DOUBLE_DICE_ACTIVATE
             PowerUpType.SHIELD -> SoundEffect.SHIELD_ACTIVATE
             PowerUpType.BOMB_TRAP -> SoundEffect.BOMB_ARM

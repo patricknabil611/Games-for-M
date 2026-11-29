@@ -80,10 +80,10 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
             accent = accent,
             tagline = "The original race. Bring all 4 tokens home.",
             bullets = listOf(
-                "Roll a 6 to bring a token out of base. Every 6 stacks in your roll tray and lets you roll again right away — spend stacked values in any order!",
-                "Three 6s in a row cancels the entire tray and passes your turn.",
-                "8 safe squares (4 Start squares + 4 Star squares) protect tokens from capture. Capturing an opponent or getting a token Home awards +1 bonus roll.",
-                "No blockades: landing on stacked non-safe opponent tokens captures all of them. Enter Home with an exact roll to get all 4 tokens home!"
+                "Every turn starts by rolling TWO dice at once. Use each die separately on different tokens or the same token (tap a die to choose which to play first). A token leaves base only with a 6.",
+                "Bonus roll: if any die shows a 6 (or on capture / reaching Home), after using your dice you get ONE bonus roll with a SINGLE die.",
+                "Three 6s rule: every 6 rolled in the same turn counts toward 3. On the 3rd six, that die is not played and your turn ends immediately — moves already made earlier stay on the board!",
+                "8 safe squares (4 Start squares + 4 Star squares) protect tokens from capture. Exact roll required to enter Home."
             )
         )
         GameModeId.BLOCKADES -> ModeRulesSpec(
@@ -91,7 +91,7 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
             accent = accent,
             tagline = "Pair up your tokens to build walls nobody can pass.",
             bullets = listOf(
-                "All Classic core rules apply — roll stacking, safe squares, exact finish, and capture/home bonus rolls.",
+                "All core two-dice, bonus single-die, three-6s, safe-square, and exact-finish rules apply.",
                 "Place 2 or more of your own tokens on the same non-safe square to form a Blockade wall.",
                 "Opponents cannot land on, capture, or pass through your Blockade until one of your tokens moves away.",
                 "Build strategic walls to stall rivals while bringing all 4 tokens home!"
@@ -105,7 +105,7 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
                 "Your colored home column starts LOCKED. Capture at least 1 opponent token to break the lock open — until then, tokens keep looping around the outer track.",
                 "Joint Token: land two of your own tokens on the same square to merge them into a paired Joint Token (shown with a \"2\" badge).",
                 "A Joint Token moves together as one unit using a single die value. Only an opponent Joint Token can capture it — single tokens cannot land on or capture it.",
-                "Unlock your home lane and bring all 4 tokens home to win!"
+                "Two-dice opening rolls, bonus single-die rolls, and the three-6s rule all apply."
             )
         )
         GameModeId.QUICK -> ModeRulesSpec(
@@ -116,7 +116,7 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
                 "Every player begins with 1 token already out on their Start square and 3 waiting in base.",
                 "No capture requirement — race straight for your home column right away.",
                 "The very first player to bring ANY 1 token into Home wins immediately!",
-                "Standard roll stacking, triple-6 rule, safe squares, and exact finish all apply."
+                "Standard two-dice turns, bonus single-die rolls, three-6s rule, safe squares, and exact finish all apply."
             )
         )
         GameModeId.ARROW -> ModeRulesSpec(
@@ -126,20 +126,20 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
             bullets = listOf(
                 "4 glowing curved shortcut arrows sit on the outer track, each leaping 6 squares forward.",
                 "Land EXACTLY on an arrow tail to slide straight along the arrow to its tip!",
-                "If opponent tokens sit on the arrow's tip (non-safe square), sliding onto them captures them and grants a bonus roll.",
-                "Passing over an arrow tail does nothing — aim your stacked dice carefully!"
+                "If opponent tokens sit on the arrow's tip (non-safe square), sliding onto them captures them and grants a bonus single-die roll.",
+                "Passing over an arrow tail does nothing — pick which of your two dice to play first carefully!"
             )
         )
         GameModeId.MAGIC -> ModeRulesSpec(
             icon = Icons.Filled.AutoAwesome,
             accent = accent,
-            tagline = "Grab Rockets, Golden Dice, Shields and Bombs.",
+            tagline = "Grab Rockets, Double Dice, Golden 6, Shields & Bombs.",
             bullets = listOf(
-                "Magic items spawn on random empty non-safe squares every 2 rounds (max 3 on the board) and trigger instantly on pickup.",
+                "Magic items spawn on random empty non-safe squares every 2 rounds (max 3 on the board) and trigger on pickup.",
+                "Double Dice: tap 2× on any ONE chosen die in your roll to double its value!",
                 "Rocket: blasts that token forward a random 1–8 squares (stops before overshooting Home).",
-                "Golden Dice: guarantees your very next dice roll is a 6!",
-                "Shield: protects that token in a bubble from capture for your next 2 turns.",
-                "Bomb Trap: pick any empty non-safe square within 6 steps ahead to hide a bomb for 3 rounds — the next opponent to land on it blasts back to base!"
+                "Golden Dice: guarantees your next roll includes a 6! Shield protects that token for 2 turns.",
+                "Bomb Trap: pick any empty non-safe square within 6 steps ahead to hide a bomb for 3 rounds!"
             )
         )
         GameModeId.TIMED -> ModeRulesSpec(
@@ -147,7 +147,7 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
             accent = accent,
             tagline = "Score the most points before the clock hits 00:00.",
             bullets = listOf(
-                "Play against a 5-minute or 10-minute match countdown using all core roll-stacking and bonus-roll rules.",
+                "Play against a 5-minute or 10-minute match countdown using all core two-dice and bonus single-die rules.",
                 "Earn +1 point per square moved, +10 for each capture, −5 when captured, and +25 for each token reaching Home.",
                 "When the match clock expires, the highest-scoring player (or combined team in 2v2) wins!",
                 "Bringing all 4 tokens home before the clock runs out wins the match immediately."
@@ -160,7 +160,7 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
             bullets = listOf(
                 "Every 3 full rounds, a random Chaos Event alters the entire board.",
                 "Moving Stars relocate safe squares; Linked Portals warp any token that lands on one to its twin portal.",
-                "Dice Storm doubles every player's next roll (up to 12) for explosive dashes across the board.",
+                "Dice Storm doubles every player's next roll (up to 12 per die) for explosive dashes across the board.",
                 "Earthquake pushes a random token back 3 squares, while Lucky Wind boosts home-column tokens +1 step!"
             )
         )
@@ -171,7 +171,7 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
             bullets = listOf(
                 "Every 5 full rounds, the active player with the lowest combined token progress is eliminated from the match.",
                 "Eliminated players' tokens are removed from the board and the survivors keep racing.",
-                "Uses all core roll-stacking, bonus-roll, safe-square, and exact-finish rules.",
+                "Uses all core two-dice, bonus single-die, three-6s, safe-square, and exact-finish rules.",
                 "Be the last player standing — or the first to bring all 4 tokens home — to claim victory!"
             )
         )

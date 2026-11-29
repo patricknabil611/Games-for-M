@@ -47,6 +47,7 @@ import com.example.ui.theme.powerUpSoftBg
 
 fun powerUpIcon(type: PowerUpType): ImageVector = when (type) {
     PowerUpType.ROCKET -> Icons.Filled.RocketLaunch
+    PowerUpType.DOUBLE_DICE -> Icons.Filled.AutoAwesome
     PowerUpType.GOLDEN_DICE -> Icons.Filled.Casino
     PowerUpType.SHIELD -> Icons.Filled.Shield
     PowerUpType.BOMB_TRAP -> Icons.Filled.LocalFireDepartment
@@ -178,9 +179,14 @@ fun PowerUpGuideDialog(
                     detail = "Blasts that token forward a random 1–8 squares (stops safely before overshooting Home)."
                 )
                 PowerUpGuideRow(
+                    type = PowerUpType.DOUBLE_DICE,
+                    title = "Double Dice",
+                    detail = "Tap 2× on any chosen die in your roll to double that die's value!"
+                )
+                PowerUpGuideRow(
                     type = PowerUpType.GOLDEN_DICE,
                     title = "Golden Dice",
-                    detail = "Guarantees your very next dice roll will be a 6!"
+                    detail = "Guarantees your very next roll includes a 6!"
                 )
                 PowerUpGuideRow(
                     type = PowerUpType.SHIELD,

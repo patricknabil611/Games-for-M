@@ -934,6 +934,57 @@ private fun DrawScope.drawPowerUpTile(
             }
         }
 
+        PowerUpType.DOUBLE_DICE -> {
+            val dSize = cell * 0.34f
+            // Back die (top-left)
+            val left1 = center.x - dSize * 0.72f
+            val top1 = center.y - dSize * 0.68f
+            drawRoundRect(
+                color = accent,
+                topLeft = Offset(left1, top1),
+                size = Size(dSize, dSize),
+                cornerRadius = CornerRadius(cell * 0.08f, cell * 0.08f)
+            )
+            drawRoundRect(
+                color = Color.White,
+                topLeft = Offset(left1, top1),
+                size = Size(dSize, dSize),
+                cornerRadius = CornerRadius(cell * 0.08f, cell * 0.08f),
+                style = Stroke(width = cell * 0.045f)
+            )
+            drawCircle(
+                color = Color.White,
+                radius = cell * 0.045f,
+                center = Offset(left1 + dSize * 0.5f, top1 + dSize * 0.5f)
+            )
+            // Front die (bottom-right)
+            val left2 = center.x - dSize * 0.24f
+            val top2 = center.y - dSize * 0.22f
+            drawRoundRect(
+                color = theme.surface,
+                topLeft = Offset(left2, top2),
+                size = Size(dSize, dSize),
+                cornerRadius = CornerRadius(cell * 0.08f, cell * 0.08f)
+            )
+            drawRoundRect(
+                color = accent,
+                topLeft = Offset(left2, top2),
+                size = Size(dSize, dSize),
+                cornerRadius = CornerRadius(cell * 0.08f, cell * 0.08f),
+                style = Stroke(width = cell * 0.055f)
+            )
+            drawCircle(
+                color = accent,
+                radius = cell * 0.042f,
+                center = Offset(left2 + dSize * 0.30f, top2 + dSize * 0.30f)
+            )
+            drawCircle(
+                color = accent,
+                radius = cell * 0.042f,
+                center = Offset(left2 + dSize * 0.70f, top2 + dSize * 0.70f)
+            )
+        }
+
         PowerUpType.GOLDEN_DICE -> {
             val dSize = cell * 0.48f
             val dLeft = center.x - dSize * 0.5f

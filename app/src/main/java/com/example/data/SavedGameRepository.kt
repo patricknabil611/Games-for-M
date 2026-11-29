@@ -4,12 +4,15 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.engine.GameModeId
 import com.example.engine.GameState
+import com.example.engine.LudoEngine
 import com.example.engine.MatchFormat
+import com.example.engine.RuleSetRegistry
 import com.example.online.GameStateFirestoreMapper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -35,6 +38,7 @@ data class SavedGameSummary(
 class SavedGameRepository(private val context: Context) {
 
     private object Keys {
+        val STATE_VERSION = intPreferencesKey("saved_game_state_version")
         val STATE_JSON = stringPreferencesKey("saved_game_state_json")
         val MODE = stringPreferencesKey("saved_game_mode")
         val MATCH_FORMAT = stringPreferencesKey("saved_game_match_format")
@@ -45,6 +49,8 @@ class SavedGameRepository(private val context: Context) {
     }
 
     val savedGameSummaryFlow: Flow<SavedGameSummary?> = context.savedGameDataStore.data.map { prefs ->
+        val savedVersion = prefs[Keys.STATE_VERSION] ?: 0
+        if (savedVersion != SAVED_STATE_VERSION) return@map null
         val json = prefs[Keys.STATE_JSON]
         if (json.isNullOrBlank()) return@map null
         val (mode, legacyFormat) = GameModeId.fromLegacyName(prefs[Keys.MODE])
@@ -67,6 +73,7 @@ class SavedGameRepository(private val context: Context) {
         }
         val json = encodeGameStateToJson(state)
         context.savedGameDataStore.edit { prefs ->
+            prefs[Keys.STATE_VERSION] = SAVED_STATE_VERSION
             prefs[Keys.STATE_JSON] = json
             prefs[Keys.MODE] = state.mode.name
             prefs[Keys.MATCH_FORMAT] = state.matchFormat.name
@@ -79,12 +86,24 @@ class SavedGameRepository(private val context: Context) {
 
     suspend fun loadSavedGame(): GameState? {
         val prefs = context.savedGameDataStore.data.first()
+        val savedVersion = prefs[Keys.STATE_VERSION] ?: 0
+        if (savedVersion != SAVED_STATE_VERSION) {
+            clearSavedGame()
+            return null
+        }
         val json = prefs[Keys.STATE_JSON] ?: return null
-        return decodeGameStateFromJson(json)
+        val decoded = decodeGameStateFromJson(json)
+        if (decoded == null) {
+            clearSavedGame()
+            return null
+        }
+        val engine = LudoEngine(RuleSetRegistry.forMode(decoded.mode, decoded.matchFormat))
+        return engine.validateAndRepairState(decoded)
     }
 
     suspend fun clearSavedGame() {
         context.savedGameDataStore.edit { prefs ->
+            prefs.remove(Keys.STATE_VERSION)
             prefs.remove(Keys.STATE_JSON)
             prefs.remove(Keys.MODE)
             prefs.remove(Keys.MATCH_FORMAT)
@@ -96,8 +115,11 @@ class SavedGameRepository(private val context: Context) {
     }
 
     companion object {
+        const val SAVED_STATE_VERSION = 3
+
         fun encodeGameStateToJson(state: GameState): String {
-            val map = GameStateFirestoreMapper.toFirestoreMap(state)
+            val map = GameStateFirestoreMapper.toFirestoreMap(state).toMutableMap()
+            map["savedStateVersion"] = SAVED_STATE_VERSION
             return mapToJsonObject(map).toString()
         }
 
@@ -105,7 +127,9 @@ class SavedGameRepository(private val context: Context) {
             return try {
                 val obj = JSONObject(json)
                 val map = jsonObjectToMap(obj)
-                GameStateFirestoreMapper.fromFirestoreMap(map)
+                val parsed = GameStateFirestoreMapper.fromFirestoreMap(map) ?: return null
+                val engine = LudoEngine(RuleSetRegistry.forMode(parsed.mode, parsed.matchFormat))
+                engine.validateAndRepairState(parsed)
             } catch (_: Exception) {
                 null
             }
