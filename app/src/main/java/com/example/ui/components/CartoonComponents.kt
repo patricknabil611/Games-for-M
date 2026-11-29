@@ -228,6 +228,8 @@ fun ConfettiOverlay(
     modifier: Modifier = Modifier
 ) {
     if (triggerKey <= 0) return
+    val graphics = com.example.data.LocalGraphicsConfig.current
+    if (!graphics.particleEffectsEnabled) return
     val theme = LocalLudoTheme.current
 
     val particles = remember(triggerKey, accentColor, theme.id) {
@@ -279,10 +281,10 @@ fun ConfettiOverlay(
     }
 
     var elapsedSeconds by remember(triggerKey) { mutableFloatStateOf(0f) }
+    val maxDuration = (if (burstFromCenter) 1.5f else 4.0f) * graphics.speedMultiplier
 
-    LaunchedEffect(triggerKey) {
+    LaunchedEffect(triggerKey, maxDuration) {
         val startNs = withFrameNanos { it }
-        val maxDuration = if (burstFromCenter) 1.5f else 4.0f
         while (elapsedSeconds < maxDuration) {
             withFrameNanos { now ->
                 elapsedSeconds = (now - startNs) / 1_000_000_000f
@@ -290,7 +292,6 @@ fun ConfettiOverlay(
         }
     }
 
-    val maxDuration = if (burstFromCenter) 1.5f else 4.0f
     if (elapsedSeconds >= maxDuration) return
 
     val fade = (1f - (elapsedSeconds / maxDuration)).coerceIn(0f, 1f)

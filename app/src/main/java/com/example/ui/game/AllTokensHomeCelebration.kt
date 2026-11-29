@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.LocalGraphicsConfig
 import com.example.data.PlayerAvatarCodec
 import com.example.engine.GameState
 import com.example.engine.PlayerColor
@@ -239,14 +240,23 @@ fun AllTokensHomeCelebrationOverlay(
     modifier: Modifier = Modifier
 ) {
     val theme = LocalLudoTheme.current
+    val graphics = LocalGraphicsConfig.current
+    val particlesEnabled = graphics.particleEffectsEnabled
+    val autoDismissMs = graphics.scaleMs(CelebrationSequenceHelper.AUTO_DISMISS_MS, minMs = 1500L)
     val playerPalette = theme.playerPalette(celebration.color)
-    val particles = remember(celebration.triggerKey, celebration.color, theme.id) {
-        CelebrationSequenceHelper.generateCannonParticles(
-            seed = celebration.triggerKey * 31 + celebration.color.ordinal,
-            accentColor = playerPalette.primary,
-            theme = theme
-        )
+    val particles = remember(celebration.triggerKey, celebration.color, theme.id, particlesEnabled) {
+        if (particlesEnabled) {
+            CelebrationSequenceHelper.generateCannonParticles(
+                seed = celebration.triggerKey * 31 + celebration.color.ordinal,
+                accentColor = playerPalette.primary,
+                theme = theme
+            )
+        } else {
+            emptyList()
+        }
     }
+    val reusableStarPath = remember { Path() }
+    val reusableSunburstPath = remember { Path() }
 
     var elapsedMs by remember(celebration.triggerKey) { mutableLongStateOf(0L) }
     val cardScale = remember(celebration.triggerKey) { Animatable(0.55f) }
@@ -274,14 +284,14 @@ fun AllTokensHomeCelebrationOverlay(
         )
     }
 
-    LaunchedEffect(celebration.triggerKey) {
+    LaunchedEffect(celebration.triggerKey, autoDismissMs) {
         val startNanos = withFrameNanos { it }
         var dismissed = false
         while (!dismissed) {
             val nowNanos = withFrameNanos { it }
             val ms = ((nowNanos - startNanos) / 1_000_000L).coerceAtLeast(0L)
             elapsedMs = ms
-            if (ms >= CelebrationSequenceHelper.AUTO_DISMISS_MS) {
+            if (ms >= autoDismissMs) {
                 dismissed = true
                 onDismiss()
             }
@@ -293,7 +303,7 @@ fun AllTokensHomeCelebrationOverlay(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12000, easing = LinearEasing),
+            animation = tween(durationMillis = graphics.scaleInt(12000), easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "sunburst_rotation"
@@ -302,13 +312,13 @@ fun AllTokensHomeCelebrationOverlay(
         initialValue = -7f,
         targetValue = 7f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 720, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = graphics.scaleInt(720), easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "trophy_rock"
     )
 
-    val countdownProgress = (1f - elapsedMs.toFloat() / CelebrationSequenceHelper.AUTO_DISMISS_MS.toFloat())
+    val countdownProgress = (1f - elapsedMs.toFloat() / autoDismissMs.toFloat())
         .coerceIn(0f, 1f)
 
     Box(
@@ -330,17 +340,20 @@ fun AllTokensHomeCelebrationOverlay(
             .testTag("all_tokens_home_celebration_overlay"),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val elapsedSec = elapsedMs / 1000f
-            drawFireworkRings(
-                elapsedSec = elapsedSec,
-                accentColor = playerPalette.primary,
-                goldColor = theme.yellow
-            )
-            drawCelebrationParticles(
-                particles = particles,
-                elapsedSec = elapsedSec
-            )
+        if (particlesEnabled) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val elapsedSec = elapsedMs / 1000f
+                drawFireworkRings(
+                    elapsedSec = elapsedSec,
+                    accentColor = playerPalette.primary,
+                    goldColor = theme.yellow
+                )
+                drawCelebrationParticles(
+                    particles = particles,
+                    elapsedSec = elapsedSec,
+                    starPath = reusableStarPath
+                )
+            }
         }
 
         Box(
@@ -375,7 +388,8 @@ fun AllTokensHomeCelebrationOverlay(
                             drawSunburstHalo(
                                 rotationDeg = sunburstAngle,
                                 accentColor = playerPalette.primary,
-                                goldColor = theme.yellow
+                                goldColor = theme.yellow,
+                                rayPath = reusableSunburstPath
                             )
                         }
 
@@ -675,7 +689,8 @@ private fun StaggeredHomeTokenBadge(
 private fun DrawScope.drawSunburstHalo(
     rotationDeg: Float,
     accentColor: Color,
-    goldColor: Color
+    goldColor: Color,
+    rayPath: Path
 ) {
     val center = Offset(size.width / 2f, size.height / 2f)
     val outerR = size.minDimension * 0.50f
@@ -688,20 +703,19 @@ private fun DrawScope.drawSunburstHalo(
             val halfSpread = 9f
             val a1 = Math.toRadians((angleDeg - halfSpread).toDouble())
             val a2 = Math.toRadians((angleDeg + halfSpread).toDouble())
-            val path = Path().apply {
-                moveTo(center.x, center.y)
-                lineTo(
-                    center.x + (outerR * cos(a1)).toFloat(),
-                    center.y + (outerR * sin(a1)).toFloat()
-                )
-                lineTo(
-                    center.x + (outerR * cos(a2)).toFloat(),
-                    center.y + (outerR * sin(a2)).toFloat()
-                )
-                close()
-            }
+            rayPath.reset()
+            rayPath.moveTo(center.x, center.y)
+            rayPath.lineTo(
+                center.x + (outerR * cos(a1)).toFloat(),
+                center.y + (outerR * sin(a1)).toFloat()
+            )
+            rayPath.lineTo(
+                center.x + (outerR * cos(a2)).toFloat(),
+                center.y + (outerR * sin(a2)).toFloat()
+            )
+            rayPath.close()
             drawPath(
-                path = path,
+                path = rayPath,
                 color = if (i % 2 == 0) goldColor.copy(alpha = 0.52f) else accentColor.copy(alpha = 0.28f)
             )
         }
@@ -763,7 +777,8 @@ private fun DrawScope.drawFireworkRings(
 
 private fun DrawScope.drawCelebrationParticles(
     particles: List<CelebrationParticle>,
-    elapsedSec: Float
+    elapsedSec: Float,
+    starPath: Path
 ) {
     val w = size.width
     val h = size.height
@@ -810,7 +825,8 @@ private fun DrawScope.drawCelebrationParticles(
                         center = Offset(x, y),
                         outerRadius = pxSize * 0.58f,
                         innerRadius = pxSize * 0.26f,
-                        color = drawColor
+                        color = drawColor,
+                        path = starPath
                     )
                 }
             }
@@ -822,9 +838,10 @@ private fun DrawScope.drawMiniStar(
     center: Offset,
     outerRadius: Float,
     innerRadius: Float,
-    color: Color
+    color: Color,
+    path: Path
 ) {
-    val path = Path()
+    path.reset()
     val points = 5
     for (i in 0 until points * 2) {
         val r = if (i % 2 == 0) outerRadius else innerRadius

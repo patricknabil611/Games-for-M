@@ -152,19 +152,21 @@ fun TurnTransitionOverlay(
     modifier: Modifier = Modifier
 ) {
     val theme = LocalLudoTheme.current
+    val graphics = com.example.data.LocalGraphicsConfig.current
+    val fadeMs = graphics.scaleInt(180, minMs = 60)
 
     AnimatedVisibility(
         visible = banner != null,
-        enter = fadeIn(animationSpec = tween(180)) + scaleIn(
+        enter = fadeIn(animationSpec = tween(fadeMs)) + scaleIn(
             initialScale = 0.90f,
             animationSpec = spring(
                 dampingRatio = 0.78f,
                 stiffness = Spring.StiffnessMediumLow
             )
         ),
-        exit = fadeOut(animationSpec = tween(180)) + scaleOut(
+        exit = fadeOut(animationSpec = tween(fadeMs)) + scaleOut(
             targetScale = 0.94f,
-            animationSpec = tween(180)
+            animationSpec = tween(fadeMs)
         ),
         modifier = modifier
     ) {

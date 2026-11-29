@@ -21,10 +21,10 @@ fun PlayerColor.palette(theme: LudoTheme = ArcadeLightTheme): PlayerPalette =
 fun modeAccentColor(mode: GameModeId, theme: LudoTheme = ArcadeLightTheme): Color = when (mode) {
     GameModeId.CLASSIC -> theme.blue
     GameModeId.BLOCKADES -> lerp(theme.blue, theme.green, 0.35f)
-    GameModeId.MASTER -> theme.red
     GameModeId.QUICK -> theme.green
     GameModeId.ARROW -> lerp(theme.red, theme.yellow, 0.50f)
     GameModeId.MAGIC -> lerp(theme.blue, theme.red, 0.50f)
+    GameModeId.BOMBER -> lerp(theme.red, theme.yellow, 0.35f)
     GameModeId.TIMED -> lerp(theme.blue, theme.green, 0.20f)
     GameModeId.CHAOS -> lerp(theme.red, theme.yellow, 0.25f)
     GameModeId.ELIMINATION -> lerp(theme.red, theme.blue, 0.35f)

@@ -109,7 +109,8 @@ class OnlineRoomRepository(
         matchFormat: MatchFormat = MatchFormat.FOUR_PLAYERS,
         turnTimerSeconds: Int = TurnTimerOption.DEFAULT_SECONDS,
         timedDurationSeconds: Int = 300,
-        hostAvatarId: String = ""
+        hostAvatarId: String = "",
+        preferredHostColor: PlayerColor = PlayerColor.RED
     ): Result<String> {
         return createRoomInternal(
             hostUid = hostUid,
@@ -119,7 +120,8 @@ class OnlineRoomRepository(
             matchFormat = matchFormat,
             turnTimerSeconds = turnTimerSeconds,
             timedDurationSeconds = timedDurationSeconds,
-            publicMatchmaking = false
+            publicMatchmaking = false,
+            preferredHostColor = preferredHostColor
         )
     }
 
@@ -134,7 +136,8 @@ class OnlineRoomRepository(
         matchFormat: MatchFormat = MatchFormat.FOUR_PLAYERS,
         turnTimerSeconds: Int = TurnTimerOption.DEFAULT_SECONDS,
         timedDurationSeconds: Int = 300,
-        avatarId: String = ""
+        avatarId: String = "",
+        preferredHostColor: PlayerColor = PlayerColor.RED
     ): Result<String> {
         val effectiveCount = matchFormat.playerCount
         return try {
@@ -180,7 +183,8 @@ class OnlineRoomRepository(
                 matchFormat = matchFormat,
                 turnTimerSeconds = turnTimerSeconds,
                 timedDurationSeconds = timedDurationSeconds,
-                publicMatchmaking = true
+                publicMatchmaking = true,
+                preferredHostColor = preferredHostColor
             )
         } catch (e: CancellationException) {
             throw e
@@ -198,7 +202,8 @@ class OnlineRoomRepository(
         matchFormat: MatchFormat,
         turnTimerSeconds: Int,
         timedDurationSeconds: Int,
-        publicMatchmaking: Boolean
+        publicMatchmaking: Boolean,
+        preferredHostColor: PlayerColor = PlayerColor.RED
     ): Result<String> {
         val count = matchFormat.playerCount
         val cleanName = hostNickname.trim().take(24).ifBlank { "Player" }
@@ -214,7 +219,7 @@ class OnlineRoomRepository(
                     val existing = tx.get(ref)
                     if (existing.exists()) return@runTransaction false
 
-                    val seats = buildInitialSeats(count, hostUid, cleanName, cleanAvatar)
+                    val seats = buildInitialSeats(count, hostUid, cleanName, cleanAvatar, preferredHostColor)
                     val seed = Random.nextLong(1L, Long.MAX_VALUE)
                     tx.set(
                         ref,
@@ -1426,10 +1431,11 @@ class OnlineRoomRepository(
         targetCount: Int,
         hostUid: String,
         hostNickname: String,
-        hostAvatarId: String = ""
+        hostAvatarId: String = "",
+        preferredHostColor: PlayerColor = PlayerColor.RED
     ): List<OnlineRoomSeat> {
         val colors = when (targetCount) {
-            2 -> listOf(PlayerColor.RED, PlayerColor.YELLOW)
+            2 -> listOf(preferredHostColor, preferredHostColor.opposite())
             3 -> listOf(PlayerColor.RED, PlayerColor.GREEN, PlayerColor.YELLOW)
             else -> listOf(PlayerColor.RED, PlayerColor.GREEN, PlayerColor.YELLOW, PlayerColor.BLUE)
         }

@@ -1152,8 +1152,8 @@ class LudoEngine(
                         updatedPlayers = updatedPlayers.map { p ->
                             when {
                                 p.color == movingColor -> {
-                                    val nextTokens = p.tokens.map { t ->
-                                        if (t.id == movingTokenNow.id) {
+                                    val boostedTokens = p.tokens.map { t ->
+                                        if (t.id in movingTokenIdSet) {
                                             if (rocketRes.triggeredBomb != null) {
                                                 t.copy(
                                                     progress = Token.BASE_PROGRESS,
@@ -1170,8 +1170,13 @@ class LudoEngine(
                                             }
                                         } else t
                                     }
+                                    val reconciledTokens = if (ruleSet.jointTokensEnabled) {
+                                        reconcileMasterJointTokens(boostedTokens)
+                                    } else {
+                                        boostedTokens
+                                    }
                                     p.copy(
-                                        tokens = nextTokens,
+                                        tokens = reconciledTokens,
                                         hasCapturedOpponent = p.hasCapturedOpponent || rocketRes.captures.isNotEmpty(),
                                         capturesMade = p.capturesMade + rocketRes.captures.size
                                     )
@@ -1842,6 +1847,14 @@ class LudoEngine(
         var curProgress = token.progress
         var curWrap51 = token.outerWrap51
         var stepsMoved = 0
+        val opponentBlockades = if (ruleSet.blockadesEnabled) {
+            computeOpponentBlockadeTracks(state, token.color, partnerColor, activeSafeIndices)
+        } else {
+            emptySet()
+        }
+        var lastSafeProgress = curProgress
+        var lastSafeWrap51 = curWrap51
+        var lastSafeSteps = 0
 
         for (step in 1..boostSteps) {
             if (!curWrap51 && curProgress == Token.HOME_PROGRESS) {
@@ -1861,7 +1874,26 @@ class LudoEngine(
                 curProgress += 1
             }
             stepsMoved += 1
+
+            val landsInBlockade = if (ruleSet.blockadesEnabled &&
+                (curWrap51 || curProgress in 0..Token.MAX_MAIN_TRACK_PROGRESS)
+            ) {
+                val off = if (curWrap51) 51 else curProgress
+                val trackIdx = (token.color.startTrackIndex + off) % Token.TRACK_LENGTH
+                trackIdx in opponentBlockades
+            } else {
+                false
+            }
+            if (!landsInBlockade) {
+                lastSafeProgress = curProgress
+                lastSafeWrap51 = curWrap51
+                lastSafeSteps = stepsMoved
+            }
         }
+
+        curProgress = lastSafeProgress
+        curWrap51 = lastSafeWrap51
+        stepsMoved = lastSafeSteps
 
         val reachedHome = !curWrap51 && curProgress == Token.HOME_PROGRESS
         if (!curWrap51 && curProgress > Token.MAX_MAIN_TRACK_PROGRESS) {
@@ -2245,11 +2277,14 @@ class LudoEngine(
         val occupiedByTiles = state.powerUpState.tiles.map { it.trackIndex }.toSet()
         val occupiedByBombs = state.powerUpState.bombs.map { it.trackIndex }.toSet()
 
+        val arrowTails = if (ruleSet.arrowsEnabled) LudoBoardGeometry.ARROW_SHORTCUTS.keys else emptySet()
+
         val candidates = (0 until Token.TRACK_LENGTH).filter { idx ->
             idx !in safeSquares &&
                 idx !in occupiedByTokens &&
                 idx !in occupiedByTiles &&
-                idx !in occupiedByBombs
+                idx !in occupiedByBombs &&
+                idx !in arrowTails
         }
         if (candidates.isEmpty()) return state
 
@@ -2357,14 +2392,20 @@ class LudoEngine(
                     val victim = targets[eventRandom.nextInt(targets.size)]
                     state.players.map { p ->
                         if (p.color == victim.color) {
+                            val pushedTokens = p.tokens.map { t ->
+                                if (t.id == victim.id) {
+                                    t.copy(
+                                        progress = (t.progress - 3).coerceAtLeast(0),
+                                        outerWrap51 = false,
+                                        jointPartnerId = null
+                                    )
+                                } else t
+                            }
                             p.copy(
-                                tokens = p.tokens.map { t ->
-                                    if (t.id == victim.id) {
-                                        t.copy(
-                                            progress = (t.progress - 3).coerceAtLeast(0),
-                                            outerWrap51 = false
-                                        )
-                                    } else t
+                                tokens = if (ruleSet.jointTokensEnabled) {
+                                    reconcileMasterJointTokens(pushedTokens)
+                                } else {
+                                    pushedTokens
                                 }
                             )
                         } else p
@@ -2386,13 +2427,20 @@ class LudoEngine(
 
             ChaosEventType.LUCKY_WIND -> {
                 val boostedPlayers = state.players.map { p ->
-                    if (p.isEliminated) p else p.copy(
-                        tokens = p.tokens.map { t ->
+                    if (p.isEliminated) p else {
+                        val moved = p.tokens.map { t ->
                             if (t.isInHomeColumn && t.progress < Token.HOME_PROGRESS - 1) {
                                 t.copy(progress = t.progress + 1)
                             } else t
                         }
-                    )
+                        p.copy(
+                            tokens = if (ruleSet.jointTokensEnabled) {
+                                reconcileMasterJointTokens(moved)
+                            } else {
+                                moved
+                            }
+                        )
+                    }
                 }
                 val updated = state.copy(
                     players = boostedPlayers,

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.engine.BotDifficulty
 import com.example.engine.GameModeId
 import com.example.engine.MatchFormat
+import com.example.engine.PlayerColor
 import com.example.engine.TurnTimerOption
 import com.example.online.OnlineRoom
 import com.example.online.OnlineRoomRepository
@@ -84,6 +85,7 @@ class OnlineHubViewModel(
         timedDurationSeconds: Int = 300,
         turnTimerSeconds: Int = TurnTimerOption.DEFAULT_SECONDS,
         avatarId: String = "",
+        preferredHostColor: PlayerColor = PlayerColor.RED,
         onRoomCreated: (String) -> Unit
     ) {
         if (_uiState.value.isBusy) return
@@ -96,7 +98,8 @@ class OnlineHubViewModel(
                 matchFormat = matchFormat,
                 timedDurationSeconds = timedDurationSeconds,
                 turnTimerSeconds = turnTimerSeconds,
-                hostAvatarId = avatarId
+                hostAvatarId = avatarId,
+                preferredHostColor = preferredHostColor
             )
             result.onSuccess { code ->
                 observeLobby(code, isMatchmaking = false)
@@ -152,7 +155,8 @@ class OnlineHubViewModel(
         matchFormat: MatchFormat = MatchFormat.ONE_VS_ONE,
         timedDurationSeconds: Int = 300,
         turnTimerSeconds: Int = TurnTimerOption.DEFAULT_SECONDS,
-        avatarId: String = ""
+        avatarId: String = "",
+        preferredHostColor: PlayerColor = PlayerColor.RED
     ) {
         if (_uiState.value.isBusy || _uiState.value.isSearchingMatchmaking) return
         viewModelScope.launch {
@@ -172,7 +176,8 @@ class OnlineHubViewModel(
                 matchFormat = matchFormat,
                 timedDurationSeconds = timedDurationSeconds,
                 turnTimerSeconds = turnTimerSeconds,
-                avatarId = avatarId
+                avatarId = avatarId,
+                preferredHostColor = preferredHostColor
             )
             result.onSuccess { code ->
                 _uiState.update { it.copy(isBusy = false) }

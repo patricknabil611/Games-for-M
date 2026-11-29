@@ -203,6 +203,35 @@ fun GameSetupScreen(
         )
     }
 
+    fun setOneVsOneSeatColor(seatIdx: Int, chosenColor: PlayerColor) {
+        if (seats.size != 2 || seatIdx !in 0..1) return
+        val otherIdx = 1 - seatIdx
+        val targetSeat = seats[seatIdx]
+        val otherSeat = seats[otherIdx]
+        if (targetSeat.color == chosenColor) return
+        val oppositeColor = chosenColor.opposite()
+
+        fun refreshAvatarForColor(seat: SetupSeatDraft, idx: Int, newColor: PlayerColor): String {
+            return when {
+                seat.occupancy == SeatOccupancy.BOT ->
+                    PlayerAvatarCodec.resolve(null, newColor, isBot = true, seed = idx).encode()
+                idx == 0 && seat.occupancy == SeatOccupancy.HUMAN && defaultProfileAvatarId.isBlank() &&
+                    seat.avatarId == seat1Avatar ->
+                    PlayerAvatarCodec.resolve(null, newColor, isBot = false, seed = 0).encode()
+                else -> seat.avatarId
+            }
+        }
+
+        seats[seatIdx] = targetSeat.copy(
+            color = chosenColor,
+            avatarId = refreshAvatarForColor(targetSeat, seatIdx, chosenColor)
+        )
+        seats[otherIdx] = otherSeat.copy(
+            color = oppositeColor,
+            avatarId = refreshAvatarForColor(otherSeat, otherIdx, oppositeColor)
+        )
+    }
+
     val resolvedFormat: MatchFormat = when {
         isTeamMatch -> MatchFormat.TEAMS_2V2
         selectedPlayerCount == 2 -> MatchFormat.ONE_VS_ONE
@@ -348,9 +377,13 @@ fun GameSetupScreen(
 
                     listOf(2, 3, 4).forEach { count ->
                         val allowed = count in selectedMode.minPlayers..selectedMode.maxPlayers
-                        val colors = MatchSeatPlanner.colorsForPlayerCount(count)
+                        val colors = if (count == 2) {
+                            listOf(PlayerColor.RED, PlayerColor.BLUE, PlayerColor.YELLOW, PlayerColor.GREEN)
+                        } else {
+                            MatchSeatPlanner.colorsForPlayerCount(count)
+                        }
                         val subtitle = when (count) {
-                            2 -> "Head-to-head • Opposite corners (Red vs Yellow)"
+                            2 -> "Head-to-head • Pick your color (Red, Blue, Yellow or Green)"
                             3 -> "3-player match • Red, Green & Yellow"
                             else -> "Full 4-corner board • Red, Green, Yellow & Blue"
                         }
@@ -487,8 +520,13 @@ fun GameSetupScreen(
                             style = MaterialTheme.typography.titleLarge,
                             color = theme.surfaceText
                         )
+                        val allowOneVsOneColorPicker = activeCount == 2 && !isTeamMatch
                         Text(
-                            text = "Choose Human or Bot for every seat before starting.",
+                            text = if (allowOneVsOneColorPicker) {
+                                "Pick your color and choose Human or Bot for each seat before starting."
+                            } else {
+                                "Choose Human or Bot for every seat before starting."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = theme.surfaceMutedText
                         )
@@ -500,6 +538,8 @@ fun GameSetupScreen(
                                     idx = idx,
                                     seat = seat,
                                     isTeamMatch = isTeamMatch,
+                                    allowColorPicker = allowOneVsOneColorPicker,
+                                    onSelectColor = { chosen -> setOneVsOneSeatColor(idx, chosen) },
                                     onSelectRole = { role -> setSeatRole(idx, role) },
                                     onNicknameChange = { input ->
                                         if (input.length <= 14) {
@@ -791,6 +831,8 @@ private fun SeatConfigurationCard(
     idx: Int,
     seat: SetupSeatDraft,
     isTeamMatch: Boolean,
+    allowColorPicker: Boolean = false,
+    onSelectColor: (PlayerColor) -> Unit = {},
     onSelectRole: (SeatOccupancy) -> Unit,
     onNicknameChange: (String) -> Unit,
     onDifficultyChange: (BotDifficulty) -> Unit,
@@ -905,6 +947,74 @@ private fun SeatConfigurationCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = theme.surfaceMutedText
                             )
+                        }
+                    }
+                }
+            }
+
+            if (allowColorPicker) {
+                Spacer(Modifier.height(10.dp))
+                val colorOrder = listOf(
+                    PlayerColor.RED,
+                    PlayerColor.BLUE,
+                    PlayerColor.YELLOW,
+                    PlayerColor.GREEN
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    colorOrder.forEach { optionColor ->
+                        val optionPalette = theme.playerPalette(optionColor)
+                        val isSelected = seat.color == optionColor
+                        Surface(
+                            onClick = { onSelectColor(optionColor) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .semantics {
+                                    contentDescription = "Choose ${optionColor.displayName} for seat ${idx + 1}"
+                                }
+                                .testTag("seat_${idx}_color_${optionColor.name.lowercase()}"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) optionPalette.primary else theme.surface,
+                            border = BorderStroke(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) optionPalette.primary else theme.chipLine
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = optionPalette.onPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .clip(CircleShape)
+                                            .background(optionPalette.primary)
+                                            .border(1.dp, theme.tokenEdge, CircleShape)
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = optionColor.displayName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected) optionPalette.onPrimary else theme.surfaceText,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }

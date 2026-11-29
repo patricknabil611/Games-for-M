@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +33,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.audio.LudoHapticsManager
 import com.example.audio.SoundManager
+import com.example.data.FrameRateOption
+import com.example.data.LocalGraphicsConfig
 import com.example.data.MatchHistoryRepository
 import com.example.data.SavedGameRepository
 import com.example.data.SettingsRepository
@@ -47,6 +50,7 @@ import com.example.online.RoomStatus
 import com.example.online.isDeviceOnline
 import com.example.ui.components.CrashLogDialog
 import com.example.ui.game.GameViewModel
+import com.example.ui.graphics.DisplayRefreshRateHelper
 import com.example.ui.online.LeaderboardViewModel
 import com.example.ui.online.OnlineAuthViewModel
 import com.example.ui.online.OnlineGameViewModel
@@ -94,15 +98,35 @@ object LudoRoutes {
 }
 
 class MainActivity : ComponentActivity() {
+    private var currentFrameRateOption: FrameRateOption = FrameRateOption.HZ_120
+
+    override fun onResume() {
+        super.onResume()
+        DisplayRefreshRateHelper.applyFrameRate(this, currentFrameRateOption)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Read persisted theme synchronously before the first frame so the app never flashes the wrong theme.
+        // Read display refresh rate capabilities and persisted theme/frame rate before the first frame.
         val appContext = applicationContext
-        val preloadedSettingsRepo = SettingsRepository(appContext)
-        val initialThemeId = runBlocking(Dispatchers.IO) {
-            preloadedSettingsRepo.readInitialThemeId()
+        val displayCapabilities = DisplayRefreshRateHelper.readCapabilities(this)
+        val preloadedSettingsRepo = SettingsRepository(
+            context = appContext,
+            defaultMaxRefreshRateHz = displayCapabilities.maxRefreshRateHz,
+            defaultSupportedFixedHz = displayCapabilities.supportedFixedHz
+        )
+        val (initialThemeId, initialFrameRate) = runBlocking(Dispatchers.IO) {
+            preloadedSettingsRepo.readInitialThemeId() to preloadedSettingsRepo.readInitialFrameRate()
         }
+        val coercedInitialFrameRate = FrameRateOption.coerceToSupported(
+            option = initialFrameRate,
+            supportedOptions = displayCapabilities.supportedOptions,
+            maxSupportedHz = displayCapabilities.maxRefreshRateHz
+        )
+        currentFrameRateOption = coercedInitialFrameRate
+        DisplayRefreshRateHelper.applyFrameRate(this, coercedInitialFrameRate)
+
         val initialTheme = initialThemeId.toLudoTheme()
         val initialBarArgb = initialTheme.bg.toArgb()
         val initialBarStyle = if (initialTheme.isLightSystemBars) {
@@ -145,7 +169,11 @@ class MainActivity : ComponentActivity() {
             }
 
             val settingsViewModel: SettingsViewModel = viewModel(
-                factory = SettingsViewModel.Factory(settingsRepository, initialThemeId)
+                factory = SettingsViewModel.Factory(
+                    repository = settingsRepository,
+                    initialThemeId = initialThemeId,
+                    displayCapabilities = displayCapabilities
+                )
             )
             val gameViewModel: GameViewModel = viewModel(
                 factory = GameViewModel.Factory(soundManager, hapticsManager, savedGameRepository, crashLogger)
@@ -163,8 +191,10 @@ class MainActivity : ComponentActivity() {
             var selectedMode by remember { mutableStateOf(GameModeId.CLASSIC) }
             var selectedFormat by remember { mutableStateOf(MatchFormat.FOUR_PLAYERS) }
             var selectedTimer by remember { mutableStateOf(TurnTimerOption.FIFTEEN) }
+            val graphicsConfig = remember(settings) { settings.toGraphicsConfig() }
 
             LudoForMTheme(themeId = settings.themeId) {
+                CompositionLocalProvider(LocalGraphicsConfig provides graphicsConfig) {
                 pendingCrashLog?.let { crashText ->
                     CrashLogDialog(
                         crashLogText = crashText,
@@ -185,6 +215,13 @@ class MainActivity : ComponentActivity() {
                         soundEffectsVolume = settings.soundEffectsVolume
                     )
                     hapticsManager.updateEnabled(settings.vibrationEnabled)
+                    gameViewModel.updateAnimationSpeedMultiplier(settings.animationSpeed.durationMultiplier)
+                    val effectiveRate = settings.effectiveFrameRate(
+                        supportedOptions = displayCapabilities.supportedOptions,
+                        maxSupportedHz = displayCapabilities.maxRefreshRateHz
+                    )
+                    currentFrameRateOption = effectiveRate
+                    DisplayRefreshRateHelper.applyFrameRate(activity, effectiveRate)
                 }
 
                 var attemptedOnlineAutoReconnect by rememberSaveable { mutableStateOf(false) }
@@ -418,14 +455,15 @@ class MainActivity : ComponentActivity() {
                                 OnlineHubScreen(
                                     authState = authState,
                                     hubState = hubState,
-                                    onCreatePrivateRoom = { mode, matchFormat, timedSec, turnTimerSec ->
+                                    onCreatePrivateRoom = { mode, matchFormat, timedSec, turnTimerSec, preferredColor ->
                                         hubViewModel.createPrivateRoom(
                                             nickname = authState.effectiveNickname,
                                             mode = mode,
                                             matchFormat = matchFormat,
                                             timedDurationSeconds = timedSec,
                                             turnTimerSeconds = turnTimerSec,
-                                            avatarId = authState.effectiveAvatarId
+                                            avatarId = authState.effectiveAvatarId,
+                                            preferredHostColor = preferredColor
                                         ) { code ->
                                             navController.navigate(LudoRoutes.onlineLobby(code))
                                         }
@@ -443,14 +481,15 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     },
-                                    onStartMatchmaking = { mode, matchFormat, timedSec, turnTimerSec ->
+                                    onStartMatchmaking = { mode, matchFormat, timedSec, turnTimerSec, preferredColor ->
                                         hubViewModel.startMatchmaking(
                                             nickname = authState.effectiveNickname,
                                             mode = mode,
                                             matchFormat = matchFormat,
                                             timedDurationSeconds = timedSec,
                                             turnTimerSeconds = turnTimerSec,
-                                            avatarId = authState.effectiveAvatarId
+                                            avatarId = authState.effectiveAvatarId,
+                                            preferredHostColor = preferredColor
                                         )
                                     },
                                     onCancelMatchmaking = { hubViewModel.cancelMatchmaking() },
@@ -568,6 +607,12 @@ class MainActivity : ComponentActivity() {
                                     )
                                 )
                                 val wrapper by onlineGameVm.state.collectAsStateWithLifecycle()
+
+                                LaunchedEffect(settings.animationSpeed) {
+                                    onlineGameVm.updateAnimationSpeedMultiplier(
+                                        settings.animationSpeed.durationMultiplier
+                                    )
+                                }
 
                                 LaunchedEffect(roomCode) {
                                     settingsViewModel.setActiveOnlineRoomCode(roomCode)
@@ -827,7 +872,18 @@ class MainActivity : ComponentActivity() {
                     composable(LudoRoutes.SETTINGS) {
                         SettingsScreen(
                             settings = settings,
+                            displayCapabilities = displayCapabilities,
                             onSelectTheme = settingsViewModel::setTheme,
+                            onSelectGraphicsQuality = settingsViewModel::setGraphicsQuality,
+                            onSelectFrameRate = settingsViewModel::setFrameRate,
+                            onSelectAnimationSpeed = settingsViewModel::setAnimationSpeed,
+                            onToggleBoardDepth = settingsViewModel::setBoardDepthEnabled,
+                            onToggleTokenGlow = settingsViewModel::setTokenGlowEnabled,
+                            onToggleParticleEffects = settingsViewModel::setParticleEffectsEnabled,
+                            onToggleDice3D = settingsViewModel::setDice3DEnabled,
+                            onToggleAnimatedBackground = settingsViewModel::setAnimatedBackgroundEnabled,
+                            onToggleBatterySaver = settingsViewModel::setBatterySaverEnabled,
+                            onToggleShowFps = settingsViewModel::setShowFpsCounter,
                             onToggleSoundEffects = settingsViewModel::setSoundEffects,
                             onSoundEffectsVolumeLiveChange = { vol ->
                                 soundManager.updateSettings(
@@ -850,6 +906,7 @@ class MainActivity : ComponentActivity() {
                             onBackClick = { navController.popBackStack() }
                         )
                     }
+                }
                 }
             }
         }

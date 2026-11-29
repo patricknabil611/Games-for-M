@@ -381,7 +381,7 @@ fun StatsHistoryScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                    } else if (selectedModeFilter == GameModeId.MAGIC || activeStats.powerUpsUsed > 0) {
+                    } else if (selectedModeFilter == GameModeId.MAGIC || selectedModeFilter == GameModeId.BOMBER || activeStats.powerUpsUsed > 0) {
                         StatTile(
                             label = "Magic Items Used",
                             value = activeStats.powerUpsUsed.toString(),
@@ -801,7 +801,7 @@ private fun MatchHistoryRowCard(
                     text = "${entry.tokensHome}/4 home",
                     tint = theme.green
                 )
-                if (entry.mode == GameModeId.MAGIC || entry.powerUpsUsed > 0) {
+                if (entry.mode == GameModeId.MAGIC || entry.mode == GameModeId.BOMBER || entry.powerUpsUsed > 0) {
                     MiniStatPill(
                         icon = Icons.Filled.AutoAwesome,
                         text = "${entry.powerUpsUsed} magic",
@@ -1023,7 +1023,7 @@ private fun MatchDetailDialog(
                                             }
                                             val statsLine = buildString {
                                                 append("${p.capturesMade} captures • ${p.tokensHome}/4 home")
-                                                if (entry.mode == GameModeId.MAGIC || p.powerUpsUsed > 0) {
+                                                if (entry.mode == GameModeId.MAGIC || entry.mode == GameModeId.BOMBER || p.powerUpsUsed > 0) {
                                                     append(" • ${p.powerUpsUsed} magic")
                                                 }
                                                 if (entry.mode == GameModeId.TIMED) {

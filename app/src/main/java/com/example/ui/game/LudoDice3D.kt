@@ -55,6 +55,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.withFrameNanos
+import com.example.data.LocalGraphicsConfig
 import com.example.diagnostics.DebugRollOverride
 import com.example.engine.PlayerColor
 import com.example.ui.theme.LocalLudoTheme
@@ -66,6 +68,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
@@ -80,6 +84,9 @@ object DiceCube3DEngine {
     const val FOCAL_LENGTH: Float = 4.75f
     const val REST_VIEW_TILT_X_DEG: Float = -18f
     const val REST_VIEW_TILT_Y_DEG: Float = 20f
+
+    fun scaledRollDurationMs(speedMultiplier: Float): Int =
+        (ROLL_DURATION_MS * speedMultiplier).roundToInt().coerceAtLeast(180)
 
     data class Vec3(val x: Float, val y: Float, val z: Float)
 
@@ -230,7 +237,23 @@ object DiceCube3DEngine {
         val dot = transformedNormal.x * lightDir.x +
             transformedNormal.y * lightDir.y +
             transformedNormal.z * lightDir.z
-        return (0.64f + 0.36f * max(0f, dot)).coerceIn(0.55f, 1.0f)
+        return (0.56f + 0.44f * max(0f, dot)).coerceIn(0.48f, 1.0f)
+    }
+
+    /**
+     * Blinn-Phong specular highlight term for glossy top-left light reflection on 3D cube faces.
+     */
+    fun specularIntensity(transformedNormal: Vec3): Float {
+        // Half-vector between lightDir and camera view vector (0, 0, 1)
+        val hx = lightDir.x
+        val hy = lightDir.y
+        val hz = lightDir.z + 1f
+        val hLen = sqrt(hx * hx + hy * hy + hz * hz).coerceAtLeast(0.001f)
+        val nDotH = max(
+            0f,
+            (transformedNormal.x * hx + transformedNormal.y * hy + transformedNormal.z * hz) / hLen
+        )
+        return nDotH.pow(8f).coerceIn(0f, 1f)
     }
 
     fun isFaceVisible(transformedNormal: Vec3): Boolean {
@@ -278,6 +301,9 @@ fun LudoDice3D(
     testTag: String = "dice_roll_button"
 ) {
     val theme = LocalLudoTheme.current
+    val graphics = LocalGraphicsConfig.current
+    val dice3DEnabled = graphics.dice3DEnabled
+    val speedMultiplier = graphics.speedMultiplier
     val playerColor = theme.playerColor(activeColor)
     val playerDark = lerp(playerColor, Color.Black, 0.32f)
     val safeValue = value.coerceIn(1, 6)
@@ -300,9 +326,48 @@ fun LudoDice3D(
     val latestOnRollStarted by rememberUpdatedState(onRollStarted)
     val latestOnRollResult by rememberUpdatedState(onRollResult)
     val latestOnRollClick by rememberUpdatedState(onRollClick)
+    val latestDice3D by rememberUpdatedState(dice3DEnabled)
+    val latestSpeedMultiplier by rememberUpdatedState(speedMultiplier)
 
     suspend fun animateTumbleToFace(targetFace: Int) {
         val cleanFace = targetFace.coerceIn(1, 6)
+        val mult = latestSpeedMultiplier
+        val rollDuration = DiceCube3DEngine.scaledRollDurationMs(mult)
+        fun scaleMs(base: Int): Int = (base * mult).roundToInt().coerceAtLeast(32)
+
+        sixRingProgress.snapTo(0f)
+
+        if (!latestDice3D) {
+            // Flat 2D mode: wall-clock time-based face cycling with crisp settle (no 3D cube projection)
+            val startNs = withFrameNanos { it }
+            val durationNs = rollDuration.toLong() * 1_000_000L
+            var lastStep = -1
+            while (true) {
+                val nowNs = withFrameNanos { it }
+                val elapsedNs = (nowNs - startNs).coerceAtLeast(0L)
+                if (elapsedNs >= durationNs) break
+                val step = (elapsedNs / (75_000_000L * mult).toLong().coerceAtLeast(35_000_000L)).toInt()
+                if (step != lastStep) {
+                    lastStep = step
+                    shownFaceValue = ((shownFaceValue % 6) + 1)
+                }
+            }
+            shownFaceValue = cleanFace
+            val target = DiceCube3DEngine.targetAnglesForFace(cleanFace)
+            rotX.snapTo(target.rotX)
+            rotY.snapTo(target.rotY)
+            rotZ.snapTo(0f)
+            tumbleTiltFactor.snapTo(0f)
+            jumpArc.snapTo(0f)
+            squashScale.snapTo(1.08f)
+            squashScale.animateTo(1.0f, tween(scaleMs(120), easing = FastOutSlowInEasing))
+            if (cleanFace == 6) {
+                sixRingProgress.animateTo(1f, tween(scaleMs(300), easing = FastOutSlowInEasing))
+                sixRingProgress.snapTo(0f)
+            }
+            return
+        }
+
         val target = DiceCube3DEngine.targetAnglesForFace(cleanFace)
         spinParity += 1
         val yDir = if (spinParity % 2 == 0) 1f else -1f
@@ -316,14 +381,12 @@ fun LudoDice3D(
         val endY = startY + (yDir * 720f) + normalizeSignedDelta(target.rotY - startY)
         val endZ = startZ + (zDir * 360f) + normalizeSignedDelta(0f - startZ)
 
-        sixRingProgress.snapTo(0f)
-
         coroutineScope {
             launch {
                 rotX.animateTo(
                     targetValue = endX,
                     animationSpec = tween(
-                        durationMillis = DiceCube3DEngine.ROLL_DURATION_MS,
+                        durationMillis = rollDuration,
                         easing = DiceTumbleEasing
                     )
                 )
@@ -332,7 +395,7 @@ fun LudoDice3D(
                 rotY.animateTo(
                     targetValue = endY,
                     animationSpec = tween(
-                        durationMillis = DiceCube3DEngine.ROLL_DURATION_MS,
+                        durationMillis = rollDuration,
                         easing = DiceTumbleEasing
                     )
                 )
@@ -341,27 +404,31 @@ fun LudoDice3D(
                 rotZ.animateTo(
                     targetValue = endZ,
                     animationSpec = tween(
-                        durationMillis = DiceCube3DEngine.ROLL_DURATION_MS,
+                        durationMillis = rollDuration,
                         easing = DiceTumbleEasing
                     )
                 )
             }
             launch {
-                tumbleTiltFactor.animateTo(1f, tween(160, easing = FastOutSlowInEasing))
-                tumbleTiltFactor.animateTo(0.85f, tween(280))
-                tumbleTiltFactor.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
+                tumbleTiltFactor.animateTo(1f, tween(scaleMs(160), easing = FastOutSlowInEasing))
+                tumbleTiltFactor.animateTo(0.85f, tween(scaleMs(280)))
+                tumbleTiltFactor.animateTo(0f, tween(scaleMs(240), easing = FastOutSlowInEasing))
             }
             launch {
-                jumpArc.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
-                jumpArc.animateTo(0f, tween(210, easing = CubicBezierEasing(0.45f, 0f, 0.85f, 0.65f)))
-                jumpArc.animateTo(0.28f, tween(115, easing = FastOutSlowInEasing))
-                jumpArc.animateTo(0f, tween(115, easing = FastOutSlowInEasing))
+                // Main toss arc + crisp landing double bounce
+                jumpArc.animateTo(1f, tween(scaleMs(230), easing = FastOutSlowInEasing))
+                jumpArc.animateTo(0f, tween(scaleMs(195), easing = CubicBezierEasing(0.45f, 0f, 0.85f, 0.65f)))
+                jumpArc.animateTo(0.36f, tween(scaleMs(110), easing = FastOutSlowInEasing))
+                jumpArc.animateTo(0f, tween(scaleMs(95), easing = CubicBezierEasing(0.45f, 0f, 0.85f, 0.65f)))
+                jumpArc.animateTo(0.12f, tween(scaleMs(55), easing = FastOutSlowInEasing))
+                jumpArc.animateTo(0f, tween(scaleMs(55), easing = FastOutSlowInEasing))
             }
             launch {
-                squashScale.animateTo(1.12f, tween(230))
-                squashScale.animateTo(0.90f, tween(200))
-                squashScale.animateTo(1.04f, tween(110))
-                squashScale.animateTo(1.0f, spring(dampingRatio = 0.52f, stiffness = 480f))
+                squashScale.animateTo(1.14f, tween(scaleMs(220)))
+                squashScale.animateTo(0.88f, tween(scaleMs(190)))
+                squashScale.animateTo(1.07f, tween(scaleMs(105)))
+                squashScale.animateTo(0.96f, tween(scaleMs(75)))
+                squashScale.animateTo(1.0f, spring(dampingRatio = 0.50f, stiffness = 480f))
             }
         }
 
@@ -369,10 +436,11 @@ fun LudoDice3D(
         rotY.snapTo(target.rotY)
         rotZ.snapTo(0f)
         tumbleTiltFactor.snapTo(0f)
+        jumpArc.snapTo(0f)
         shownFaceValue = cleanFace
 
         if (cleanFace == 6) {
-            sixRingProgress.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
+            sixRingProgress.animateTo(1f, tween(scaleMs(340), easing = FastOutSlowInEasing))
             sixRingProgress.snapTo(0f)
         }
     }
@@ -398,7 +466,7 @@ fun LudoDice3D(
     }
 
     val effectiveRolling = isRolling || internalRolling
-    val show3DCube = effectiveRolling || tumbleTiltFactor.value > 0.02f || jumpArc.value > 0.02f
+    val show3DCube = dice3DEnabled && (effectiveRolling || tumbleTiltFactor.value > 0.02f || jumpArc.value > 0.02f)
 
     val idlePulse = if ((canRoll || isGoldenDice) && !effectiveRolling) {
         val pulseTransition = rememberInfiniteTransition(label = "diceReadyPulse")
@@ -406,7 +474,7 @@ fun LudoDice3D(
             initialValue = 1f,
             targetValue = 1.06f,
             animationSpec = infiniteRepeatable(
-                animation = tween(720),
+                animation = tween((720 * speedMultiplier).roundToInt().coerceAtLeast(240)),
                 repeatMode = RepeatMode.Reverse
             ),
             label = "diceIdleScale"
@@ -420,6 +488,9 @@ fun LudoDice3D(
     val reusableOuterPath = remember { Path() }
     val reusableInnerPath = remember { Path() }
     val reusablePipPath = remember { Path() }
+    val reusableVisibleFaces = remember {
+        ArrayList<Pair<DiceCube3DEngine.CubeFaceDef, DiceCube3DEngine.Vec3>>(4)
+    }
 
     val activeDieShadow = remember(theme, isGoldenDice, playerColor) {
         when {
@@ -505,11 +576,25 @@ fun LudoDice3D(
                     darkColor = playerDark,
                     outerPath = reusableOuterPath,
                     innerPath = reusableInnerPath,
-                    pipPath = reusablePipPath
+                    pipPath = reusablePipPath,
+                    visibleFacesBuffer = reusableVisibleFaces
                 )
             }
         } else {
-            // Flat resting die matching exact Part 5 spec (58dp, 16dp corners, dieFace, 9dp pips, dieShadow)
+            // Resting die (or clean flat 2D die when 3D dice is disabled)
+            val restFaceBrush = remember(restingFaceColor, dice3DEnabled) {
+                if (dice3DEnabled) {
+                    Brush.linearGradient(
+                        colors = listOf(
+                            lerp(restingFaceColor, Color.White, 0.14f),
+                            restingFaceColor,
+                            lerp(restingFaceColor, Color.Black, 0.05f)
+                        )
+                    )
+                } else {
+                    null
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -519,14 +604,21 @@ fun LudoDice3D(
                     }
                     .ludoShadow(activeDieShadow, 16.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(restingFaceColor)
+                    .then(
+                        if (restFaceBrush != null) {
+                            Modifier.background(restFaceBrush)
+                        } else {
+                            Modifier.background(restingFaceColor)
+                        }
+                    )
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawFlatRestingPips(
                         value = shownFaceValue,
                         pipColor = if (isGoldenDice) theme.contrastingTextOn(restingFaceColor) else theme.pip,
                         sixRingProgress = sixRingProgress.value,
-                        sixRingColor = theme.yellow
+                        sixRingColor = theme.yellow,
+                        withLighting = dice3DEnabled
                     )
                 }
             }
@@ -583,6 +675,8 @@ fun LudoDoubleDice3D(
     modifier: Modifier = Modifier
 ) {
     val theme = LocalLudoTheme.current
+    val graphics = LocalGraphicsConfig.current
+    val latestSpeedMult by rememberUpdatedState(graphics.speedMultiplier)
     val playerColor = theme.playerColor(activeColor)
     var localTrigger by remember { mutableIntStateOf(0) }
     var localFirst by remember { mutableIntStateOf(firstValue.coerceIn(1, 6)) }
@@ -611,7 +705,9 @@ fun LudoDoubleDice3D(
                 localTrigger += 1
                 latestOnStarted?.invoke()
                 coroutineScope.launch {
-                    kotlinx.coroutines.delay(DiceCube3DEngine.ROLL_DURATION_MS.toLong() + 30L)
+                    kotlinx.coroutines.delay(
+                        DiceCube3DEngine.scaledRollDurationMs(latestSpeedMult).toLong() + 30L
+                    )
                     localRolling = false
                     resultCallback(v1, v2)
                 }
@@ -721,7 +817,8 @@ private fun DrawScope.drawFlatRestingPips(
     value: Int,
     pipColor: Color,
     sixRingProgress: Float,
-    sixRingColor: Color
+    sixRingColor: Color,
+    withLighting: Boolean = false
 ) {
     val w = size.width
     val h = size.height
@@ -734,6 +831,15 @@ private fun DrawScope.drawFlatRestingPips(
     val top = h * 0.27f
     val center = h * 0.50f
     val bottom = h * 0.73f
+
+    if (withLighting) {
+        // Subtle glossy top-left sheen on the resting 3D die face
+        drawCircle(
+            color = Color.White.copy(alpha = 0.22f),
+            radius = minDim * 0.42f,
+            center = Offset(w * 0.28f, h * 0.22f)
+        )
+    }
 
     val pips = when (value.coerceIn(1, 6)) {
         1 -> listOf(Offset(mid, center))
@@ -753,6 +859,13 @@ private fun DrawScope.drawFlatRestingPips(
     }
 
     for (pos in pips) {
+        if (withLighting) {
+            drawCircle(
+                color = Color.White.copy(alpha = 0.28f),
+                radius = pipRadius * 1.06f,
+                center = Offset(pos.x, pos.y + pipRadius * 0.18f)
+            )
+        }
         drawCircle(
             color = pipColor,
             radius = pipRadius,
@@ -787,7 +900,8 @@ private fun DrawScope.draw3DCubeDie(
     darkColor: Color,
     outerPath: Path,
     innerPath: Path,
-    pipPath: Path
+    pipPath: Path,
+    visibleFacesBuffer: MutableList<Pair<DiceCube3DEngine.CubeFaceDef, DiceCube3DEngine.Vec3>>
 ) {
     val w = size.width
     val h = size.height
@@ -847,7 +961,7 @@ private fun DrawScope.draw3DCubeDie(
 
     val cubeHalfPx = minDim * 0.30f * scaleFactor
 
-    val visibleFaces = ArrayList<Pair<DiceCube3DEngine.CubeFaceDef, DiceCube3DEngine.Vec3>>(4)
+    visibleFacesBuffer.clear()
     for (face in DiceCube3DEngine.faces) {
         val transformedNormal = DiceCube3DEngine.transformPoint(
             p = face.normal,
@@ -858,10 +972,10 @@ private fun DrawScope.draw3DCubeDie(
             viewTiltYDeg = viewTiltYDeg
         )
         if (DiceCube3DEngine.isFaceVisible(transformedNormal)) {
-            visibleFaces.add(face to transformedNormal)
+            visibleFacesBuffer.add(face to transformedNormal)
         }
     }
-    visibleFaces.sortBy { it.second.z }
+    visibleFacesBuffer.sortBy { it.second.z }
 
     val rimTintBase = when {
         isGoldenDice -> lerp(theme.dieFace, theme.yellow, 0.38f)
@@ -878,8 +992,9 @@ private fun DrawScope.draw3DCubeDie(
         theme.dieFace
     }
 
-    for ((face, transformedNormal) in visibleFaces) {
+    for ((face, transformedNormal) in visibleFacesBuffer) {
         val light = DiceCube3DEngine.lightIntensity(transformedNormal)
+        val specular = DiceCube3DEngine.specularIntensity(transformedNormal)
 
         outerPath.reset()
         DiceCube3DEngine.outerFaceUv.forEachIndexed { idx, (u, v) ->
@@ -890,7 +1005,7 @@ private fun DrawScope.draw3DCubeDie(
         }
         outerPath.close()
 
-        val outerShade = shadeColor(rimTintBase, light * 0.96f)
+        val outerShade = shadeColor(rimTintBase, light * 0.94f)
         drawPath(path = outerPath, color = outerShade)
         drawPath(
             path = outerPath,
@@ -907,15 +1022,27 @@ private fun DrawScope.draw3DCubeDie(
         }
         innerPath.close()
 
-        val faceColor = shadeColor(faceBaseColor, (0.88f + 0.12f * light).coerceAtMost(1f))
-        drawPath(path = innerPath, color = faceColor)
+        val shadedFace = shadeColor(faceBaseColor, (0.80f + 0.20f * light).coerceAtMost(1f))
+        val litFaceColor = if (specular > 0.05f) {
+            lerp(shadedFace, Color.White, (specular * 0.28f).coerceAtMost(0.28f))
+        } else {
+            shadedFace
+        }
+        drawPath(path = innerPath, color = litFaceColor)
+        if (specular > 0.12f) {
+            drawPath(
+                path = innerPath,
+                color = Color.White.copy(alpha = (specular * 0.35f).coerceAtMost(0.32f)),
+                style = Stroke(width = (minDim * 0.018f).coerceAtLeast(1f), join = StrokeJoin.Round)
+            )
+        }
 
         val basePipColor = if (isGoldenDice) {
             theme.contrastingTextOn(faceBaseColor)
         } else {
             theme.pip
         }
-        val shadedPipColor = shadeColor(basePipColor, (0.82f + 0.18f * light).coerceAtMost(1f))
+        val shadedPipColor = shadeColor(basePipColor, (0.78f + 0.22f * light).coerceAtMost(1f))
         val pipRadiusUv = 0.155f
 
         for ((pu, pv) in face.pips) {

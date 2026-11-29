@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,12 +18,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Key
@@ -47,15 +50,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.engine.GameModeId
 import com.example.engine.MatchFormat
+import com.example.engine.PlayerColor
 import com.example.engine.TurnTimerOption
 import com.example.online.OnlineRoom
 import com.example.online.RoomStatus
@@ -77,9 +84,9 @@ import com.example.ui.theme.LocalLudoTheme
 fun OnlineHubScreen(
     authState: OnlineAuthUiState,
     hubState: OnlineHubUiState,
-    onCreatePrivateRoom: (GameModeId, MatchFormat, Int, Int) -> Unit,
+    onCreatePrivateRoom: (GameModeId, MatchFormat, Int, Int, PlayerColor) -> Unit,
     onJoinByCode: (String) -> Unit,
-    onStartMatchmaking: (GameModeId, MatchFormat, Int, Int) -> Unit,
+    onStartMatchmaking: (GameModeId, MatchFormat, Int, Int, PlayerColor) -> Unit,
     onCancelMatchmaking: () -> Unit,
     onFillMatchmakingWithBots: () -> Unit,
     onRejoinRoom: (OnlineRoom) -> Unit,
@@ -90,6 +97,7 @@ fun OnlineHubScreen(
     val theme = LocalLudoTheme.current
     var selectedMode by rememberSaveable { mutableStateOf(GameModeId.CLASSIC) }
     var selectedFormat by rememberSaveable { mutableStateOf(MatchFormat.ONE_VS_ONE) }
+    var selectedOneVsOneColor by rememberSaveable { mutableStateOf(PlayerColor.RED) }
     var selectedTimer by rememberSaveable { mutableStateOf(TurnTimerOption.FIFTEEN) }
     var timedDurationSeconds by rememberSaveable { mutableIntStateOf(300) }
     var joinCodeInput by rememberSaveable { mutableStateOf("") }
@@ -357,6 +365,79 @@ fun OnlineHubScreen(
                         }
                     }
 
+                    if (selectedFormat == MatchFormat.ONE_VS_ONE) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "Your Color (1v1)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = theme.surfaceMutedText
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                PlayerColor.RED,
+                                PlayerColor.BLUE,
+                                PlayerColor.YELLOW,
+                                PlayerColor.GREEN
+                            ).forEach { optionColor ->
+                                val optionPalette = theme.playerPalette(optionColor)
+                                val isSelected = selectedOneVsOneColor == optionColor
+                                Surface(
+                                    onClick = { selectedOneVsOneColor = optionColor },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .semantics {
+                                            contentDescription = "Choose ${optionColor.displayName} for 1v1 match"
+                                        }
+                                        .testTag("online_1v1_color_${optionColor.name.lowercase()}"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) optionPalette.primary else theme.surfaceVariant,
+                                    border = BorderStroke(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) optionPalette.primary else theme.chipLine
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Check,
+                                                contentDescription = null,
+                                                tint = optionPalette.onPrimary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(11.dp)
+                                                    .clip(CircleShape)
+                                                    .background(optionPalette.primary)
+                                                    .border(1.dp, theme.tokenEdge, CircleShape)
+                                            )
+                                        }
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = optionColor.displayName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSelected) optionPalette.onPrimary else theme.surfaceText,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(10.dp))
 
                     // Turn timer selector (Off / 10s / 15s / 20s)
@@ -459,7 +540,8 @@ fun OnlineHubScreen(
                                 selectedMode,
                                 selectedFormat,
                                 timedDurationSeconds,
-                                selectedTimer.seconds
+                                selectedTimer.seconds,
+                                selectedOneVsOneColor
                             )
                         },
                         tag = "online_find_match_button",
@@ -507,7 +589,8 @@ fun OnlineHubScreen(
                                 selectedMode,
                                 selectedFormat,
                                 timedDurationSeconds,
-                                selectedTimer.seconds
+                                selectedTimer.seconds,
+                                selectedOneVsOneColor
                             )
                         },
                         tag = "online_create_room_button",

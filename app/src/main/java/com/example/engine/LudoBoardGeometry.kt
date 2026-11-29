@@ -196,4 +196,57 @@ object LudoBoardGeometry {
     fun isSafeTrackIndex(trackIndex: Int): Boolean = trackIndex in SAFE_TRACK_INDICES
 
     fun homeColumnCoords(color: PlayerColor): List<BoardCoord> = HOME_COLUMNS.getValue(color)
+
+    /**
+     * Clockwise 90-degree quarter-turns (0..3) needed to place [bottomLeftColor]
+     * at the visual Bottom-Left corner (visual cornerOrder == 3) so the local player's
+     * base yard, HUD card, and dice dock sit at the bottom of the screen for easy reach.
+     *
+     * Standard corner order (0 turns): 0=TL(RED), 1=TR(GREEN), 2=BR(YELLOW), 3=BL(BLUE).
+     */
+    fun quarterTurnsForBottomLeft(bottomLeftColor: PlayerColor): Int {
+        return (3 - bottomLeftColor.cornerOrder).mod(4)
+    }
+
+    /**
+     * Returns which logical [PlayerColor] occupies [visualCornerOrder] (0=TL, 1=TR, 2=BR, 3=BL)
+     * after rotating the board clockwise by [quarterTurns] * 90 degrees.
+     */
+    fun colorAtVisualCorner(visualCornerOrder: Int, quarterTurns: Int): PlayerColor {
+        val logicalCorner = (visualCornerOrder - quarterTurns).mod(4)
+        return PlayerColor.entries.first { it.cornerOrder == logicalCorner }
+    }
+
+    /**
+     * Rotates an integer 15x15 grid cell (0..14) clockwise by [quarterTurns] * 90 degrees.
+     */
+    fun toViewCell(coord: BoardCoord, quarterTurns: Int): BoardCoord {
+        val maxIdx = GRID_SIZE - 1
+        return when (quarterTurns.mod(4)) {
+            1 -> BoardCoord(row = coord.col, col = maxIdx - coord.row)
+            2 -> BoardCoord(row = maxIdx - coord.row, col = maxIdx - coord.col)
+            3 -> BoardCoord(row = maxIdx - coord.col, col = coord.row)
+            else -> coord
+        }
+    }
+
+    /**
+     * Rotates a fractional position (0f..15f) clockwise by [quarterTurns] * 90 degrees.
+     */
+    fun toViewPosition(row: Float, col: Float, quarterTurns: Int): Pair<Float, Float> {
+        val size = GRID_SIZE.toFloat()
+        return when (quarterTurns.mod(4)) {
+            1 -> col to (size - row)
+            2 -> (size - row) to (size - col)
+            3 -> (size - col) to row
+            else -> row to col
+        }
+    }
+
+    /**
+     * Inverse of [toViewPosition]: maps a visual (0f..15f) position back to logical board space.
+     */
+    fun toLogicalPosition(viewRow: Float, viewCol: Float, quarterTurns: Int): Pair<Float, Float> {
+        return toViewPosition(viewRow, viewCol, (4 - quarterTurns.mod(4)).mod(4))
+    }
 }

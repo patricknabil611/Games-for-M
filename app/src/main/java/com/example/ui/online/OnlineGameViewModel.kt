@@ -16,6 +16,7 @@ import com.example.engine.NextRollType
 import com.example.engine.PlayerColor
 import com.example.engine.PlayerSetup
 import com.example.engine.PowerUpType
+import com.example.engine.RuleSetRegistry
 import com.example.engine.StuckStateRecoveryAction
 import com.example.engine.Token
 import com.example.engine.TokenRef
@@ -132,6 +133,37 @@ class OnlineGameViewModel(
     private var recordedFinishedTurnSeq: Int = -1
     private var isRevealingTurnPass: Boolean = false
     private val turnStateMachine: TurnStateMachine = TurnStateMachine()
+
+    @Volatile
+    private var animationSpeedMultiplier: Float = 1.0f
+
+    fun updateAnimationSpeedMultiplier(multiplier: Float) {
+        animationSpeedMultiplier = multiplier.coerceIn(0.4f, 2.0f)
+    }
+
+    private fun scaleAnimMs(baseMs: Long, minMs: Long = 16L): Long =
+        kotlin.math.round(baseMs * animationSpeedMultiplier.toDouble()).toLong().coerceAtLeast(minMs)
+
+    private suspend fun runTimeBasedAnimation(
+        baseDurationMs: Long,
+        onProgress: (Float) -> Unit
+    ) {
+        val totalMs = scaleAnimMs(baseDurationMs).coerceAtLeast(16L)
+        val startNs = System.nanoTime()
+        var elapsedVirtualMs = 0L
+        val tickMs = 8L
+        while (elapsedVirtualMs < totalMs) {
+            val realElapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            val effectiveMs = maxOf(elapsedVirtualMs, realElapsedMs)
+            val t = (effectiveMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+            onProgress(t)
+            if (effectiveMs >= totalMs) break
+            val sleepMs = minOf(tickMs, (totalMs - effectiveMs).coerceAtLeast(1L))
+            delay(sleepMs)
+            elapsedVirtualMs += sleepMs
+        }
+        onProgress(1f)
+    }
     private val turnTimer: TurnTimerController = TurnTimerController()
     private var powerUpBannerCounter: Int = 0
     private var topToastCounter: Int = 0
@@ -516,7 +548,7 @@ class OnlineGameViewModel(
         if (autoMove != null) {
             val expectedSeq = room.turnSeq
             val autoDelayMs = if (room.lastActionType == OnlineActionType.ROLL && rollAdvanced) {
-                DiceCube3DEngine.ROLL_DURATION_MS.toLong() + 1250L
+                DiceCube3DEngine.scaledRollDurationMs(animationSpeedMultiplier).toLong() + 1250L
             } else {
                 900L
             }
@@ -611,7 +643,7 @@ class OnlineGameViewModel(
                                     )
                                 )
                             }
-                            delay(DiceCube3DEngine.ROLL_DURATION_MS.toLong() + 30L)
+                            delay(DiceCube3DEngine.scaledRollDurationMs(animationSpeedMultiplier).toLong() + 30L)
                             _state.update {
                                 it.copy(
                                     gameUiState = it.gameUiState.copy(
@@ -640,6 +672,7 @@ class OnlineGameViewModel(
                                     room.lastActionSummary.contains("No 6!", ignoreCase = true) -> "No 6!"
                                     else -> "No legal moves!"
                                 }
+                                val transitionMs = scaleAnimMs(TURN_TRANSITION_DELAY_MS, minMs = 600L)
                                 turnTransitionCounter += 1
                                 val banner = TurnTransitionBannerState(
                                     currentPlayerName = currentActor.nickname,
@@ -649,7 +682,7 @@ class OnlineGameViewModel(
                                     nextPlayerName = newState.activePlayer.nickname,
                                     nextPlayerColor = newState.activePlayer.color,
                                     isTripleSix = isTripleSix,
-                                    durationMs = TURN_TRANSITION_DELAY_MS,
+                                    durationMs = transitionMs,
                                     triggerKey = turnTransitionCounter
                                 )
                                 _state.update {
@@ -659,7 +692,7 @@ class OnlineGameViewModel(
                                         )
                                     )
                                 }
-                                delay(TURN_TRANSITION_DELAY_MS)
+                                delay(transitionMs)
                             } else if (isTripleSix) {
                                 showTopToast(
                                     text = room.lastActionSummary.ifBlank { "3 sixes – turn lost!" },
@@ -712,6 +745,7 @@ class OnlineGameViewModel(
                             val diceValues = prevState.rolledDice.ifEmpty {
                                 listOfNotNull(prevState.lastDiceValue, prevState.lastSecondDiceValue)
                             }
+                            val transitionMs = scaleAnimMs(TURN_TRANSITION_DELAY_MS, minMs = 600L)
                             turnTransitionCounter += 1
                             val banner = TurnTransitionBannerState(
                                 currentPlayerName = prevState.activePlayer.nickname,
@@ -721,7 +755,7 @@ class OnlineGameViewModel(
                                 nextPlayerName = newState.activePlayer.nickname,
                                 nextPlayerColor = newState.activePlayer.color,
                                 isTripleSix = false,
-                                durationMs = TURN_TRANSITION_DELAY_MS,
+                                durationMs = transitionMs,
                                 triggerKey = turnTransitionCounter
                             )
                             _state.update {
@@ -734,7 +768,7 @@ class OnlineGameViewModel(
                                     )
                                 )
                             }
-                            delay(TURN_TRANSITION_DELAY_MS)
+                            delay(transitionMs)
                         }
                     }
 
@@ -862,10 +896,8 @@ class OnlineGameViewModel(
             val (fromR, fromC) = LudoBoardGeometry.tokenBoardPosition(color, tokenId, prevP, false)
             val (toR, toC) = LudoBoardGeometry.tokenBoardPosition(color, tokenId, stepP, false)
             soundManager.playTokenMove()
-            val subFrames = 5
             val stepMs = if (steps.size > 6) 80L else 110L
-            for (f in 1..subFrames) {
-                val t = f.toFloat() / subFrames
+            runTimeBasedAnimation(stepMs) { t ->
                 val arc = kotlin.math.sin(t * Math.PI).toFloat()
                 _state.update {
                     it.copy(
@@ -878,7 +910,6 @@ class OnlineGameViewModel(
                         )
                     )
                 }
-                delay((stepMs / subFrames).coerceAtLeast(14L))
             }
             prevP = stepP
         }
@@ -957,7 +988,8 @@ class OnlineGameViewModel(
                             color = firstCapturedRef.color,
                             row = hitR,
                             col = hitC,
-                            triggerKey = (it.gameUiState.captureBurst?.triggerKey ?: 0) + 1
+                            triggerKey = (it.gameUiState.captureBurst?.triggerKey ?: 0) + 1,
+                            capturerColor = movedColor
                         )
                     )
                 )
@@ -966,7 +998,7 @@ class OnlineGameViewModel(
         }
 
         // Instant Magic item pickup detection (tile removed from board)
-        if (next.mode == GameModeId.MAGIC && next.powerUpState.tiles.size < prev.powerUpState.tiles.size) {
+        if (RuleSetRegistry.forMode(next.mode, next.matchFormat).magicItemsEnabled && next.powerUpState.tiles.size < prev.powerUpState.tiles.size) {
             val nextIds = next.powerUpState.tiles.map { it.id }.toSet()
             val collectedTile = prev.powerUpState.tiles.firstOrNull { it.id !in nextIds }
             if (collectedTile != null) {
@@ -997,9 +1029,7 @@ class OnlineGameViewModel(
             val (br, bc) = LudoBoardGeometry.baseTokenCenter(v.color, v.tokenId)
             Triple(v, br, bc)
         }
-        val frames = 11
-        for (f in 1..frames) {
-            val rawT = f.toFloat() / frames
+        runTimeBasedAnimation(242L) { rawT ->
             val t = 1f - (1f - rawT) * (1f - rawT)
             val lift = kotlin.math.sin(rawT * Math.PI).toFloat()
             val flying = targets.map { (v, destR, destC) ->
@@ -1012,7 +1042,6 @@ class OnlineGameViewModel(
                 )
             }
             _state.update { it.copy(gameUiState = it.gameUiState.copy(flyingCapturedTokens = flying)) }
-            delay(22L)
         }
         _state.update { it.copy(gameUiState = it.gameUiState.copy(flyingCapturedTokens = emptyList())) }
     }

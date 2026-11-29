@@ -74,13 +74,6 @@ object RuleSetRegistry {
                 blockadesEnabled = true,
                 teamsMode = teams
             )
-            GameModeId.MASTER -> ComposedRuleSet(
-                modeId = mode,
-                matchFormat = format,
-                jointTokensEnabled = true,
-                requiresCaptureBeforeHomeColumn = true,
-                teamsMode = teams
-            )
             GameModeId.QUICK -> ComposedRuleSet(
                 modeId = mode,
                 matchFormat = format,
@@ -99,6 +92,17 @@ object RuleSetRegistry {
                 modeId = mode,
                 matchFormat = format,
                 magicItemsEnabled = true,
+                teamsMode = teams
+            )
+            GameModeId.BOMBER -> ComposedRuleSet(
+                modeId = mode,
+                matchFormat = format,
+                blockadesEnabled = true,
+                jointTokensEnabled = true,
+                requiresCaptureBeforeHomeColumn = false,
+                arrowsEnabled = true,
+                magicItemsEnabled = true,
+                chaosEventsEveryNRounds = 3,
                 teamsMode = teams
             )
             GameModeId.TIMED -> ComposedRuleSet(

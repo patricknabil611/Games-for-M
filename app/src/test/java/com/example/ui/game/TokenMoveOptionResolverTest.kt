@@ -168,14 +168,14 @@ class TokenMoveOptionResolverTest {
     }
 
     @Test
-    fun masterJointToken_resolvesAsSingleUnitOnEitherMemberTap() {
+    fun jointToken_resolvesAsSingleUnitOnEitherMemberTap() {
         val tokens = listOf(
             Token(id = 0, color = PlayerColor.RED, progress = 10, jointPartnerId = 1),
             Token(id = 1, color = PlayerColor.RED, progress = 10, jointPartnerId = 0),
             Token(id = 2, color = PlayerColor.RED, progress = Token.BASE_PROGRESS),
             Token(id = 3, color = PlayerColor.RED, progress = Token.BASE_PROGRESS)
         )
-        val state = stateWithTray(mode = GameModeId.MASTER, redTokens = tokens, tray = listOf(4))
+        val state = stateWithTray(mode = GameModeId.BOMBER, redTokens = tokens, tray = listOf(4))
         val optionsFor0 = TokenMoveOptionResolver.optionsForToken(state, TokenRef(PlayerColor.RED, 0))
         val optionsFor1 = TokenMoveOptionResolver.optionsForToken(state, TokenRef(PlayerColor.RED, 1))
         assertEquals(1, optionsFor0.size)

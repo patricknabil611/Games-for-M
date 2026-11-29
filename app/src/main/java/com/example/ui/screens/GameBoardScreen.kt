@@ -75,6 +75,7 @@ import com.example.R
 import com.example.engine.GameModeId
 import com.example.engine.GameState
 import com.example.engine.LegalMove
+import com.example.engine.LudoBoardGeometry
 import com.example.engine.NextRollType
 import com.example.engine.PlayerColor
 import com.example.engine.PowerUpType
@@ -155,6 +156,7 @@ fun GameBoardScreen(
     onDismissAllTokensHomeCelebration: () -> Unit = {}
 ) {
     val theme = LocalLudoTheme.current
+    val graphics = com.example.data.LocalGraphicsConfig.current
     val gameState = uiState.gameState
     var hadMatchOverCelebration by remember { mutableStateOf(false) }
 
@@ -167,7 +169,7 @@ fun GameBoardScreen(
     LaunchedEffect(gameState.isMatchFinished, uiState.allTokensHomeCelebration) {
         if (gameState.isMatchFinished && uiState.allTokensHomeCelebration == null) {
             if (!hadMatchOverCelebration) {
-                delay(750L)
+                delay(graphics.scaleMs(750L, minMs = 250L))
             }
             onMatchFinished()
         }
@@ -178,6 +180,22 @@ fun GameBoardScreen(
         RuleSetRegistry.forMode(gameState.mode, gameState.matchFormat)
     }
     val turnTimerEnabled = gameState.turnTimerSeconds > 0
+
+    // Always place the local player (or Seat 1 human in local pass-and-play) at Bottom-Left
+    // so their yard, player card, and dice tab sit right at the bottom for effortless thumb reach.
+    val anchorBottomColor = remember(localViewerColor, gameState.players) {
+        localViewerColor
+            ?: gameState.players.firstOrNull { !it.setup.isBot }?.color
+            ?: gameState.players.firstOrNull()?.color
+            ?: PlayerColor.BLUE
+    }
+    val boardQuarterTurns = remember(anchorBottomColor) {
+        LudoBoardGeometry.quarterTurnsForBottomLeft(anchorBottomColor)
+    }
+    val topLeftColor = LudoBoardGeometry.colorAtVisualCorner(0, boardQuarterTurns)
+    val topRightColor = LudoBoardGeometry.colorAtVisualCorner(1, boardQuarterTurns)
+    val bottomRightColor = LudoBoardGeometry.colorAtVisualCorner(2, boardQuarterTurns)
+    val bottomLeftColor = LudoBoardGeometry.colorAtVisualCorner(3, boardQuarterTurns)
 
     val canHumanRoll = !uiState.isPaused &&
         !showPowerUpGuide &&
@@ -431,6 +449,11 @@ fun GameBoardScreen(
             }
             .testTag("game_board_screen")
     ) {
+        com.example.ui.graphics.AnimatedAmbientBackground(
+            enabled = graphics.animatedBackgroundEnabled,
+            modifier = Modifier.matchParentSize()
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -494,7 +517,7 @@ fun GameBoardScreen(
                 val dieSize = if (isCompactPortrait) 50.dp else 58.dp
 
                 var stageRootOrigin by remember { mutableStateOf(Offset.Zero) }
-                val cornerAnchors = remember { mutableStateMapOf<PlayerColor, CornerDockAnchor>() }
+                val cornerAnchors = remember(boardQuarterTurns) { mutableStateMapOf<PlayerColor, CornerDockAnchor>() }
                 var dockSize by remember { mutableStateOf(IntSize.Zero) }
 
                 fun registerAnchor(
@@ -538,15 +561,15 @@ fun GameBoardScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     PlayerHudCard(
-                                        player = gameState.playerByColor(PlayerColor.RED),
+                                        player = gameState.playerByColor(topLeftColor),
                                         mode = gameState.mode,
                                         matchFormat = gameState.matchFormat,
-                                        isActive = activePlayer.color == PlayerColor.RED && !gameState.isMatchFinished,
-                                        finishRank = rankFor(PlayerColor.RED),
+                                        isActive = activePlayer.color == topLeftColor && !gameState.isMatchFinished,
+                                        finishRank = rankFor(topLeftColor),
                                         timerProgress = uiState.timerProgress,
                                         remainingSeconds = uiState.remainingSeconds,
                                         turnTimerEnabled = turnTimerEnabled,
-                                        canTapToRoll = canHumanRoll && activePlayer.color == PlayerColor.RED,
+                                        canTapToRoll = canHumanRoll && activePlayer.color == topLeftColor,
                                         onCardClick = onRollDice,
                                         compact = true
                                     )
@@ -554,7 +577,7 @@ fun GameBoardScreen(
                                         modifier = Modifier
                                             .size(width = 148.dp, height = 64.dp)
                                             .onGloballyPositioned {
-                                                registerAnchor(PlayerColor.RED, DockAnchorAlignment.CENTER, it)
+                                                registerAnchor(topLeftColor, DockAnchorAlignment.CENTER, it)
                                             }
                                     )
                                 }
@@ -567,19 +590,19 @@ fun GameBoardScreen(
                                         modifier = Modifier
                                             .size(width = 148.dp, height = 64.dp)
                                             .onGloballyPositioned {
-                                                registerAnchor(PlayerColor.BLUE, DockAnchorAlignment.CENTER, it)
+                                                registerAnchor(bottomLeftColor, DockAnchorAlignment.CENTER, it)
                                             }
                                     )
                                     PlayerHudCard(
-                                        player = gameState.playerByColor(PlayerColor.BLUE),
+                                        player = gameState.playerByColor(bottomLeftColor),
                                         mode = gameState.mode,
                                         matchFormat = gameState.matchFormat,
-                                        isActive = activePlayer.color == PlayerColor.BLUE && !gameState.isMatchFinished,
-                                        finishRank = rankFor(PlayerColor.BLUE),
+                                        isActive = activePlayer.color == bottomLeftColor && !gameState.isMatchFinished,
+                                        finishRank = rankFor(bottomLeftColor),
                                         timerProgress = uiState.timerProgress,
                                         remainingSeconds = uiState.remainingSeconds,
                                         turnTimerEnabled = turnTimerEnabled,
-                                        canTapToRoll = canHumanRoll && activePlayer.color == PlayerColor.BLUE,
+                                        canTapToRoll = canHumanRoll && activePlayer.color == bottomLeftColor,
                                         onCardClick = onRollDice,
                                         compact = true
                                     )
@@ -590,6 +613,7 @@ fun GameBoardScreen(
                                 uiState = uiState,
                                 isLocalPlayersTurn = isLocalPlayersTurn,
                                 localViewerColor = localViewerColor,
+                                boardQuarterTurns = boardQuarterTurns,
                                 selectedBubbleToken = selectedBubbleToken,
                                 selectedBubbleOptions = selectedBubbleOptions,
                                 selectedBubbleAnchorPx = selectedBubbleAnchorPx,
@@ -629,16 +653,16 @@ fun GameBoardScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     PlayerHudCard(
-                                        player = gameState.playerByColor(PlayerColor.GREEN),
+                                        player = gameState.playerByColor(topRightColor),
                                         mode = gameState.mode,
                                         matchFormat = gameState.matchFormat,
-                                        isActive = activePlayer.color == PlayerColor.GREEN && !gameState.isMatchFinished,
-                                        finishRank = rankFor(PlayerColor.GREEN),
+                                        isActive = activePlayer.color == topRightColor && !gameState.isMatchFinished,
+                                        finishRank = rankFor(topRightColor),
                                         timerProgress = uiState.timerProgress,
                                         remainingSeconds = uiState.remainingSeconds,
                                         turnTimerEnabled = turnTimerEnabled,
                                         alignEnd = true,
-                                        canTapToRoll = canHumanRoll && activePlayer.color == PlayerColor.GREEN,
+                                        canTapToRoll = canHumanRoll && activePlayer.color == topRightColor,
                                         onCardClick = onRollDice,
                                         compact = true
                                     )
@@ -646,7 +670,7 @@ fun GameBoardScreen(
                                         modifier = Modifier
                                             .size(width = 148.dp, height = 64.dp)
                                             .onGloballyPositioned {
-                                                registerAnchor(PlayerColor.GREEN, DockAnchorAlignment.CENTER, it)
+                                                registerAnchor(topRightColor, DockAnchorAlignment.CENTER, it)
                                             }
                                     )
                                 }
@@ -659,20 +683,20 @@ fun GameBoardScreen(
                                         modifier = Modifier
                                             .size(width = 148.dp, height = 64.dp)
                                             .onGloballyPositioned {
-                                                registerAnchor(PlayerColor.YELLOW, DockAnchorAlignment.CENTER, it)
+                                                registerAnchor(bottomRightColor, DockAnchorAlignment.CENTER, it)
                                             }
                                     )
                                     PlayerHudCard(
-                                        player = gameState.playerByColor(PlayerColor.YELLOW),
+                                        player = gameState.playerByColor(bottomRightColor),
                                         mode = gameState.mode,
                                         matchFormat = gameState.matchFormat,
-                                        isActive = activePlayer.color == PlayerColor.YELLOW && !gameState.isMatchFinished,
-                                        finishRank = rankFor(PlayerColor.YELLOW),
+                                        isActive = activePlayer.color == bottomRightColor && !gameState.isMatchFinished,
+                                        finishRank = rankFor(bottomRightColor),
                                         timerProgress = uiState.timerProgress,
                                         remainingSeconds = uiState.remainingSeconds,
                                         turnTimerEnabled = turnTimerEnabled,
                                         alignEnd = true,
-                                        canTapToRoll = canHumanRoll && activePlayer.color == PlayerColor.YELLOW,
+                                        canTapToRoll = canHumanRoll && activePlayer.color == bottomRightColor,
                                         onCardClick = onRollDice,
                                         compact = true
                                     )
@@ -695,15 +719,15 @@ fun GameBoardScreen(
                                     .fillMaxWidth()
                             ) {
                                 PlayerHudCard(
-                                    player = gameState.playerByColor(PlayerColor.RED),
+                                    player = gameState.playerByColor(topLeftColor),
                                     mode = gameState.mode,
                                     matchFormat = gameState.matchFormat,
-                                    isActive = activePlayer.color == PlayerColor.RED && !gameState.isMatchFinished,
-                                    finishRank = rankFor(PlayerColor.RED),
+                                    isActive = activePlayer.color == topLeftColor && !gameState.isMatchFinished,
+                                    finishRank = rankFor(topLeftColor),
                                     timerProgress = uiState.timerProgress,
                                     remainingSeconds = uiState.remainingSeconds,
                                     turnTimerEnabled = turnTimerEnabled,
-                                    canTapToRoll = canHumanRoll && activePlayer.color == PlayerColor.RED,
+                                    canTapToRoll = canHumanRoll && activePlayer.color == topLeftColor,
                                     onCardClick = onRollDice,
                                     compact = isCompactPortrait,
                                     modifier = Modifier.align(Alignment.CenterStart)
@@ -715,7 +739,7 @@ fun GameBoardScreen(
                                         .padding(start = cardEdgePadding)
                                         .size(width = 12.dp, height = 64.dp)
                                         .onGloballyPositioned {
-                                            registerAnchor(PlayerColor.RED, DockAnchorAlignment.START, it)
+                                            registerAnchor(topLeftColor, DockAnchorAlignment.START, it)
                                         }
                                 )
 
@@ -725,21 +749,21 @@ fun GameBoardScreen(
                                         .padding(end = cardEdgePadding)
                                         .size(width = 12.dp, height = 64.dp)
                                         .onGloballyPositioned {
-                                            registerAnchor(PlayerColor.GREEN, DockAnchorAlignment.END, it)
+                                            registerAnchor(topRightColor, DockAnchorAlignment.END, it)
                                         }
                                 )
 
                                 PlayerHudCard(
-                                    player = gameState.playerByColor(PlayerColor.GREEN),
+                                    player = gameState.playerByColor(topRightColor),
                                     mode = gameState.mode,
                                     matchFormat = gameState.matchFormat,
-                                    isActive = activePlayer.color == PlayerColor.GREEN && !gameState.isMatchFinished,
-                                    finishRank = rankFor(PlayerColor.GREEN),
+                                    isActive = activePlayer.color == topRightColor && !gameState.isMatchFinished,
+                                    finishRank = rankFor(topRightColor),
                                     timerProgress = uiState.timerProgress,
                                     remainingSeconds = uiState.remainingSeconds,
                                     turnTimerEnabled = turnTimerEnabled,
                                     alignEnd = true,
-                                    canTapToRoll = canHumanRoll && activePlayer.color == PlayerColor.GREEN,
+                                    canTapToRoll = canHumanRoll && activePlayer.color == topRightColor,
                                     onCardClick = onRollDice,
                                     compact = isCompactPortrait,
                                     modifier = Modifier.align(Alignment.CenterEnd)
@@ -752,6 +776,7 @@ fun GameBoardScreen(
                                 uiState = uiState,
                                 isLocalPlayersTurn = isLocalPlayersTurn,
                                 localViewerColor = localViewerColor,
+                                boardQuarterTurns = boardQuarterTurns,
                                 selectedBubbleToken = selectedBubbleToken,
                                 selectedBubbleOptions = selectedBubbleOptions,
                                 selectedBubbleAnchorPx = selectedBubbleAnchorPx,
@@ -787,15 +812,15 @@ fun GameBoardScreen(
                                     .fillMaxWidth()
                             ) {
                                 PlayerHudCard(
-                                    player = gameState.playerByColor(PlayerColor.BLUE),
+                                    player = gameState.playerByColor(bottomLeftColor),
                                     mode = gameState.mode,
                                     matchFormat = gameState.matchFormat,
-                                    isActive = activePlayer.color == PlayerColor.BLUE && !gameState.isMatchFinished,
-                                    finishRank = rankFor(PlayerColor.BLUE),
+                                    isActive = activePlayer.color == bottomLeftColor && !gameState.isMatchFinished,
+                                    finishRank = rankFor(bottomLeftColor),
                                     timerProgress = uiState.timerProgress,
                                     remainingSeconds = uiState.remainingSeconds,
                                     turnTimerEnabled = turnTimerEnabled,
-                                    canTapToRoll = canHumanRoll && activePlayer.color == PlayerColor.BLUE,
+                                    canTapToRoll = canHumanRoll && activePlayer.color == bottomLeftColor,
                                     onCardClick = onRollDice,
                                     compact = isCompactPortrait,
                                     modifier = Modifier.align(Alignment.CenterStart)
@@ -807,7 +832,7 @@ fun GameBoardScreen(
                                         .padding(start = cardEdgePadding)
                                         .size(width = 12.dp, height = 64.dp)
                                         .onGloballyPositioned {
-                                            registerAnchor(PlayerColor.BLUE, DockAnchorAlignment.START, it)
+                                            registerAnchor(bottomLeftColor, DockAnchorAlignment.START, it)
                                         }
                                 )
 
@@ -817,21 +842,21 @@ fun GameBoardScreen(
                                         .padding(end = cardEdgePadding)
                                         .size(width = 12.dp, height = 64.dp)
                                         .onGloballyPositioned {
-                                            registerAnchor(PlayerColor.YELLOW, DockAnchorAlignment.END, it)
+                                            registerAnchor(bottomRightColor, DockAnchorAlignment.END, it)
                                         }
                                 )
 
                                 PlayerHudCard(
-                                    player = gameState.playerByColor(PlayerColor.YELLOW),
+                                    player = gameState.playerByColor(bottomRightColor),
                                     mode = gameState.mode,
                                     matchFormat = gameState.matchFormat,
-                                    isActive = activePlayer.color == PlayerColor.YELLOW && !gameState.isMatchFinished,
-                                    finishRank = rankFor(PlayerColor.YELLOW),
+                                    isActive = activePlayer.color == bottomRightColor && !gameState.isMatchFinished,
+                                    finishRank = rankFor(bottomRightColor),
                                     timerProgress = uiState.timerProgress,
                                     remainingSeconds = uiState.remainingSeconds,
                                     turnTimerEnabled = turnTimerEnabled,
                                     alignEnd = true,
-                                    canTapToRoll = canHumanRoll && activePlayer.color == PlayerColor.YELLOW,
+                                    canTapToRoll = canHumanRoll && activePlayer.color == bottomRightColor,
                                     onCardClick = onRollDice,
                                     compact = isCompactPortrait,
                                     modifier = Modifier.align(Alignment.CenterEnd)
@@ -844,7 +869,7 @@ fun GameBoardScreen(
                     val activeAnchor = cornerAnchors[activePlayer.color]
                     if (activeAnchor != null && !gameState.isMatchFinished) {
                         val trayOnLeft = !isLandscapeExpanded &&
-                            (activePlayer.color == PlayerColor.GREEN || activePlayer.color == PlayerColor.YELLOW)
+                            (activePlayer.color == topRightColor || activePlayer.color == bottomRightColor)
 
                         val targetTopLeft = when (activeAnchor.alignment) {
                             DockAnchorAlignment.START -> Offset(
@@ -910,14 +935,21 @@ fun GameBoardScreen(
                 }
             }
 
-            // Part 5 Bottom Hint Pill (theme.surface, 999dp corners, 14sp semibold surfaceText, cardShadow)
+            // Part 5 Bottom Hint Pill (also tappable to roll when ready for effortless one-thumb reach)
             Spacer(Modifier.height(8.dp))
             Surface(
+                onClick = { if (canHumanRoll) onRollDice() },
+                enabled = canHumanRoll,
                 modifier = Modifier
                     .ludoShadow(theme.cardShadow, 999.dp)
                     .testTag("game_bottom_hint_pill"),
                 shape = RoundedCornerShape(999.dp),
-                color = theme.surface
+                color = theme.surface,
+                border = if (canHumanRoll) {
+                    BorderStroke(1.5.dp, theme.playerColor(activePlayer.color))
+                } else {
+                    null
+                }
             ) {
                 Text(
                     text = bottomHintText,
@@ -1001,6 +1033,14 @@ fun GameBoardScreen(
                 )
             }
         }
+
+        com.example.ui.graphics.FpsCounterOverlay(
+            enabled = graphics.showFpsCounter,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 6.dp, end = 6.dp)
+                .zIndex(20f)
+        )
     }
 }
 
@@ -1104,7 +1144,7 @@ private fun ModeStatusBadgeStrip(
     val theme = LocalLudoTheme.current
     val showRoom = isOnlineMode && !onlineRoomCode.isNullOrBlank()
     val showTimed = gameState.mode == GameModeId.TIMED && !gameState.isMatchFinished
-    val showChaos = gameState.mode == GameModeId.CHAOS && !gameState.isMatchFinished
+    val showChaos = RuleSetRegistry.forMode(gameState.mode, gameState.matchFormat).chaosEventsEveryNRounds != null && !gameState.isMatchFinished
     val showElim = gameState.mode == GameModeId.ELIMINATION && !gameState.isMatchFinished
     val showEndEarly = gameState.hasWinner && !gameState.isMatchFinished && !isOnlineMode
 
@@ -1289,6 +1329,7 @@ private fun BoardStageBox(
     uiState: GameUiState,
     isLocalPlayersTurn: Boolean,
     localViewerColor: PlayerColor?,
+    boardQuarterTurns: Int,
     selectedBubbleToken: TokenRef?,
     selectedBubbleOptions: List<TokenMoveOption>,
     selectedBubbleAnchorPx: Offset,
@@ -1329,6 +1370,7 @@ private fun BoardStageBox(
                 isLocalPlayersTurn = isLocalPlayersTurn,
                 onOutOfTurnTap = onOutOfTurnTap,
                 localViewerColor = localViewerColor,
+                boardQuarterTurns = boardQuarterTurns,
                 modifier = Modifier.fillMaxSize()
             )
 

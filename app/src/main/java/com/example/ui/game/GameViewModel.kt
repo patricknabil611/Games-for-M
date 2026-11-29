@@ -50,7 +50,8 @@ data class CaptureBurstState(
     val color: PlayerColor,
     val row: Float,
     val col: Float,
-    val triggerKey: Int
+    val triggerKey: Int,
+    val capturerColor: PlayerColor = color
 )
 
 data class ChaosAnnouncementState(
@@ -160,6 +161,42 @@ class GameViewModel(
     private var lastMatchFormat: MatchFormat = MatchFormat.ONE_VS_ONE
     private var lastTimedDurationSeconds: Int = 300
     private var lastTurnTimerSeconds: Int = TurnTimerOption.DEFAULT_SECONDS
+
+    @Volatile
+    private var animationSpeedMultiplier: Float = 1.0f
+
+    fun updateAnimationSpeedMultiplier(multiplier: Float) {
+        animationSpeedMultiplier = multiplier.coerceIn(0.4f, 2.0f)
+    }
+
+    private fun scaleAnimMs(baseMs: Long, minMs: Long = 16L): Long =
+        kotlin.math.round(baseMs * animationSpeedMultiplier.toDouble()).toLong().coerceAtLeast(minMs)
+
+    /**
+     * Wall-clock time-based interpolation loop (~120Hz step resolution) that takes the exact
+     * same real duration on 60Hz, 90Hz, and 120Hz displays while remaining fast and deterministic
+     * under coroutine virtual-time unit tests.
+     */
+    private suspend fun runTimeBasedAnimation(
+        baseDurationMs: Long,
+        onProgress: (Float) -> Unit
+    ) {
+        val totalMs = scaleAnimMs(baseDurationMs).coerceAtLeast(16L)
+        val startNs = System.nanoTime()
+        var elapsedVirtualMs = 0L
+        val tickMs = 8L
+        while (elapsedVirtualMs < totalMs) {
+            val realElapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            val effectiveMs = maxOf(elapsedVirtualMs, realElapsedMs)
+            val t = (effectiveMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+            onProgress(t)
+            if (effectiveMs >= totalMs) break
+            val sleepMs = minOf(tickMs, (totalMs - effectiveMs).coerceAtLeast(1L))
+            delay(sleepMs)
+            elapsedVirtualMs += sleepMs
+        }
+        onProgress(1f)
+    }
 
     private val _uiState = MutableStateFlow(
         GameUiState(
@@ -942,7 +979,7 @@ class GameViewModel(
                 )
             }
 
-            delay(DiceCube3DEngine.ROLL_DURATION_MS.toLong() + 30L)
+            delay(DiceCube3DEngine.scaledRollDurationMs(animationSpeedMultiplier).toLong() + 30L)
         } finally {
             _uiState.update {
                 it.copy(
@@ -1030,6 +1067,7 @@ class GameViewModel(
                     ),
                     engine
                 )
+                val transitionMs = scaleAnimMs(TURN_TRANSITION_DELAY_MS, minMs = 600L)
                 turnTransitionCounter += 1
                 val banner = TurnTransitionBannerState(
                     currentPlayerName = outcome.state.activePlayer.nickname,
@@ -1039,7 +1077,7 @@ class GameViewModel(
                     nextPlayerName = nextName,
                     nextPlayerColor = nextColor,
                     isTripleSix = true,
-                    durationMs = TURN_TRANSITION_DELAY_MS,
+                    durationMs = transitionMs,
                     triggerKey = turnTransitionCounter
                 )
                 _uiState.update {
@@ -1051,7 +1089,7 @@ class GameViewModel(
                     )
                 }
                 try {
-                    delayWhileUnpaused(TURN_TRANSITION_DELAY_MS)
+                    delayWhileUnpaused(transitionMs)
                 } catch (e: CancellationException) {
                     _uiState.update { it.copy(turnTransitionOverlay = null) }
                     throw e
@@ -1086,6 +1124,7 @@ class GameViewModel(
                     ),
                     engine
                 )
+                val transitionMs = scaleAnimMs(TURN_TRANSITION_DELAY_MS, minMs = 600L)
                 turnTransitionCounter += 1
                 val banner = TurnTransitionBannerState(
                     currentPlayerName = outcome.state.activePlayer.nickname,
@@ -1095,7 +1134,7 @@ class GameViewModel(
                     nextPlayerName = nextName,
                     nextPlayerColor = nextColor,
                     isTripleSix = false,
-                    durationMs = TURN_TRANSITION_DELAY_MS,
+                    durationMs = transitionMs,
                     triggerKey = turnTransitionCounter
                 )
                 _uiState.update {
@@ -1107,7 +1146,7 @@ class GameViewModel(
                     )
                 }
                 try {
-                    delayWhileUnpaused(TURN_TRANSITION_DELAY_MS)
+                    delayWhileUnpaused(transitionMs)
                 } catch (e: CancellationException) {
                     _uiState.update { it.copy(turnTransitionOverlay = null) }
                     throw e
@@ -1230,15 +1269,12 @@ class GameViewModel(
 
                 soundManager.playTokenMove()
 
-                val subFrames = 6
                 val stepDurationMs = when {
                     move.leavesBase -> 145L
                     move.stepPath.size > 6 -> 86L
                     else -> 110L
                 }
-                val frameDelay = (stepDurationMs / subFrames).coerceAtLeast(12L)
-                for (f in 1..subFrames) {
-                    val t = f.toFloat() / subFrames
+                runTimeBasedAnimation(stepDurationMs) { t ->
                     val arc = kotlin.math.sin(t * Math.PI).toFloat()
                     val interpR = fromR + (toR - fromR) * t - arc * 0.24f
                     val interpC = fromC + (toC - fromC) * t
@@ -1251,7 +1287,6 @@ class GameViewModel(
                             hopScale = 1f + arc * 0.28f
                         )
                     }
-                    delay(frameDelay)
                 }
                 prevProgress = step.progress
                 prevWrap51 = step.outerWrap51
@@ -1272,8 +1307,7 @@ class GameViewModel(
                     startC = startC,
                     destR = destR,
                     destC = destC,
-                    frames = 12,
-                    frameDelayMs = 22L,
+                    durationMs = 264L,
                     bowTowardCenter = true
                 )
             }
@@ -1290,7 +1324,7 @@ class GameViewModel(
                         hopScale = 1.42f
                     )
                 }
-                delay(170L)
+                delay(scaleAnimMs(170L, minMs = 60L))
             }
 
             // Commit move to pure deterministic engine so Rocket boost & final outcomes are known
@@ -1325,8 +1359,7 @@ class GameViewModel(
                 startC = startC,
                 destR = destR,
                 destC = destC,
-                frames = 13,
-                frameDelayMs = 21L,
+                durationMs = 273L,
                 bowTowardCenter = false
             )
         }
@@ -1395,7 +1428,8 @@ class GameViewModel(
                         color = firstCaptured.color,
                         row = hitR,
                         col = hitC,
-                        triggerKey = (it.captureBurst?.triggerKey ?: 0) + 1
+                        triggerKey = (it.captureBurst?.triggerKey ?: 0) + 1,
+                        capturerColor = move.color
                     )
                 )
             }
@@ -1560,6 +1594,7 @@ class GameViewModel(
             ),
             engine
         )
+        val transitionMs = scaleAnimMs(TURN_TRANSITION_DELAY_MS, minMs = 600L)
         turnTransitionCounter += 1
         val banner = TurnTransitionBannerState(
             currentPlayerName = prevState.activePlayer.nickname,
@@ -1569,7 +1604,7 @@ class GameViewModel(
             nextPlayerName = nextState.activePlayer.nickname,
             nextPlayerColor = nextState.activePlayer.color,
             isTripleSix = false,
-            durationMs = TURN_TRANSITION_DELAY_MS,
+            durationMs = transitionMs,
             triggerKey = turnTransitionCounter
         )
         _uiState.update {
@@ -1586,7 +1621,7 @@ class GameViewModel(
             )
         }
         try {
-            delayWhileUnpaused(TURN_TRANSITION_DELAY_MS)
+            delayWhileUnpaused(transitionMs)
         } catch (e: CancellationException) {
             pendingTurnEndNextState = null
             _uiState.update { it.copy(turnTransitionOverlay = null) }
@@ -1608,16 +1643,14 @@ class GameViewModel(
         startC: Float,
         destR: Float,
         destC: Float,
-        frames: Int,
-        frameDelayMs: Long,
+        durationMs: Long,
         bowTowardCenter: Boolean
     ) {
         val midR = (startR + destR) * 0.5f
         val midC = (startC + destC) * 0.5f
         val ctrlR = if (bowTowardCenter) midR + (7.5f - midR) * 0.24f else midR - 0.55f
         val ctrlC = if (bowTowardCenter) midC + (7.5f - midC) * 0.24f else midC
-        for (f in 1..frames) {
-            val rawT = f.toFloat() / frames
+        runTimeBasedAnimation(durationMs) { rawT ->
             val t = 1f - (1f - rawT) * (1f - rawT) // smooth ease-out
             val inv = 1f - t
             val r = inv * inv * startR + 2f * inv * t * ctrlR + t * t * destR
@@ -1632,7 +1665,6 @@ class GameViewModel(
                     hopScale = 1.06f + arc * 0.38f
                 )
             }
-            delay(frameDelayMs)
         }
     }
 
@@ -1646,9 +1678,7 @@ class GameViewModel(
             val (br, bc) = LudoBoardGeometry.baseTokenCenter(v.color, v.tokenId)
             Triple(v, br, bc)
         }
-        val frames = 12
-        for (f in 1..frames) {
-            val rawT = f.toFloat() / frames
+        runTimeBasedAnimation(264L) { rawT ->
             val t = 1f - (1f - rawT) * (1f - rawT)
             val lift = kotlin.math.sin(rawT * Math.PI).toFloat()
             val flying = targets.map { (v, destR, destC) ->
@@ -1661,7 +1691,6 @@ class GameViewModel(
                 )
             }
             _uiState.update { it.copy(flyingCapturedTokens = flying) }
-            delay(22L)
         }
         _uiState.update { it.copy(flyingCapturedTokens = emptyList()) }
     }

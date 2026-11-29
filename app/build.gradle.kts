@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.ludoform.qwrtxz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 10
-    versionName = "28.05.92.12"
+    versionCode = 14
+    versionName = "28.05.92.16"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

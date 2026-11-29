@@ -75,11 +75,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.AnimationSpeed
 import com.example.data.AppSettings
+import com.example.data.FrameRateOption
+import com.example.data.GraphicsQuality
 import com.example.diagnostics.DebugRollOverride
 import com.example.ui.components.CartoonButton
 import com.example.ui.components.CartoonCard
 import com.example.ui.components.CartoonIconButton
+import com.example.ui.graphics.DisplayCapabilities
+import com.example.ui.settings.GraphicsSettingsSection
 import com.example.ui.theme.AllLudoThemes
 import com.example.ui.theme.BaseCornerStyle
 import com.example.ui.theme.LocalLudoTheme
@@ -91,7 +96,18 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    displayCapabilities: DisplayCapabilities = DisplayCapabilities(),
     onSelectTheme: (LudoThemeId) -> Unit = {},
+    onSelectGraphicsQuality: (GraphicsQuality) -> Unit = {},
+    onSelectFrameRate: (FrameRateOption) -> Unit = {},
+    onSelectAnimationSpeed: (AnimationSpeed) -> Unit = {},
+    onToggleBoardDepth: (Boolean) -> Unit = {},
+    onToggleTokenGlow: (Boolean) -> Unit = {},
+    onToggleParticleEffects: (Boolean) -> Unit = {},
+    onToggleDice3D: (Boolean) -> Unit = {},
+    onToggleAnimatedBackground: (Boolean) -> Unit = {},
+    onToggleBatterySaver: (Boolean) -> Unit = {},
+    onToggleShowFps: (Boolean) -> Unit = {},
     onToggleSoundEffects: (Boolean) -> Unit,
     onSoundEffectsVolumeLiveChange: (Float) -> Unit = {},
     onSoundEffectsVolumeCommit: (Float) -> Unit = {},
@@ -140,6 +156,22 @@ fun SettingsScreen(
             ThemePickerSection(
                 selectedThemeId = settings.themeId,
                 onSelectTheme = onSelectTheme
+            )
+
+            // Graphics, High Refresh Rate & Effects Section
+            GraphicsSettingsSection(
+                settings = settings,
+                displayCapabilities = displayCapabilities,
+                onSelectQuality = onSelectGraphicsQuality,
+                onSelectFrameRate = onSelectFrameRate,
+                onSelectAnimationSpeed = onSelectAnimationSpeed,
+                onToggleBoardDepth = onToggleBoardDepth,
+                onToggleTokenGlow = onToggleTokenGlow,
+                onToggleParticleEffects = onToggleParticleEffects,
+                onToggleDice3D = onToggleDice3D,
+                onToggleAnimatedBackground = onToggleAnimatedBackground,
+                onToggleBatterySaver = onToggleBatterySaver,
+                onToggleShowFps = onToggleShowFps
             )
 
             // Sound Effects Toggle + Volume Slider Card
@@ -460,10 +492,112 @@ private fun ChangelogDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "v28.05.92.12",
+                            text = "v28.05.92.16",
                             style = MaterialTheme.typography.titleMedium,
                             color = blueOnSurface,
                             fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "• High Refresh Rate (60 / 90 / 120Hz): Automatically detects your display's refresh rates with time-based animations and an optional live FPS counter.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• Graphics Upgrade & Settings: Added Graphics Quality presets (Low / Balanced / High / Ultra), Animation Speed (Slow / Normal / Fast), Board Depth & Shadows, Neon Token Glow & Move Trails, Enhanced Capture Sparks, Lit 3D Dice with bounce, Subtle Animated Background, and Battery Saver.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v28.05.92.15",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = blueOnSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "• Streamlined Mode Selection: Removed Master mode to keep the mode lineup cleaner (Joint Tokens remain playable inside Bomber mode!).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v28.05.92.14",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = blueOnSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "• New \"Bomber\" Game Mode: Classic 4-token Ludo rules loaded with every trick and power-up from every other mode — Magic items (Rockets, Double Dice, Golden 6, Shields & Bomb Traps), curved Arrow Shortcuts, impassable Blockade walls, twin Joint Tokens, and wild Chaos Events every 3 rounds!",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v28.05.92.13",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = blueOnSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "• Bottom-Anchored Player Perspective: The board, player card, and dice tray now orient automatically so your color sits at the bottom-left corner for effortless one-thumb reach (plus you can tap the bottom hint pill to roll).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                        Text(
+                            text = "• 1v1 Color Selection: Pick Red, Blue, Yellow, or Green for your seat in both local and online 1v1 matches, automatically pairing your opponent in the opposite corner.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.surfaceText
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v28.05.92.12",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = blueOnSurface,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = "• Clear Turn Transition Overlay & 2-Second Delay: Added a centered turn-transition card displaying the current player's name, crisp rolled dice faces, turn-end reason (No 6!, No legal moves!, 3 sixes, or Turn complete), next player badge, and a smooth 2-second progress bar before switching turns.",

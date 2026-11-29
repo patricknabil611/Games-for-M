@@ -24,8 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -345,21 +343,6 @@ private fun AvatarWithTimerRing(
                         contentDescription = "Winner",
                         tint = theme.contrastingTextOn(theme.yellow),
                         modifier = Modifier.size(11.dp)
-                    )
-                }
-            }
-            mode == GameModeId.MASTER -> {
-                val badgeBg = if (player.hasCapturedOpponent) theme.green else theme.red
-                SmallAvatarBadge(
-                    bg = badgeBg,
-                    borderColor = theme.bg,
-                    modifier = Modifier.align(Alignment.BottomEnd)
-                ) {
-                    Icon(
-                        imageVector = if (player.hasCapturedOpponent) Icons.Filled.LockOpen else Icons.Filled.Lock,
-                        contentDescription = if (player.hasCapturedOpponent) "Home unlocked" else "Home locked",
-                        tint = theme.contrastingTextOn(badgeBg),
-                        modifier = Modifier.size(10.dp)
                     )
                 }
             }

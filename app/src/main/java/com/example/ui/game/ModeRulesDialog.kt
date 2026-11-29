@@ -22,7 +22,7 @@ import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Gavel
-import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Whatshot
@@ -97,17 +97,6 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
                 "Build strategic walls to stall rivals while bringing all 4 tokens home!"
             )
         )
-        GameModeId.MASTER -> ModeRulesSpec(
-            icon = Icons.Filled.LockOpen,
-            accent = accent,
-            tagline = "Capture first to unlock home. Merge tokens into Joint Tokens.",
-            bullets = listOf(
-                "Your colored home column starts LOCKED. Capture at least 1 opponent token to break the lock open — until then, tokens keep looping around the outer track.",
-                "Joint Token: land two of your own tokens on the same square to merge them into a paired Joint Token (shown with a \"2\" badge).",
-                "A Joint Token moves together as one unit using a single die value. Only an opponent Joint Token can capture it — single tokens cannot land on or capture it.",
-                "Two-dice opening rolls, bonus single-die rolls, and the three-6s rule all apply."
-            )
-        )
         GameModeId.QUICK -> ModeRulesSpec(
             icon = Icons.Filled.Bolt,
             accent = accent,
@@ -140,6 +129,18 @@ private fun rulesSpecFor(mode: GameModeId, theme: LudoTheme): ModeRulesSpec {
                 "Rocket: blasts that token forward a random 1–8 squares (stops before overshooting Home).",
                 "Golden Dice: guarantees your next roll includes a 6! Shield protects that token for 2 turns.",
                 "Bomb Trap: pick any empty non-safe square within 6 steps ahead to hide a bomb for 3 rounds!"
+            )
+        )
+        GameModeId.BOMBER -> ModeRulesSpec(
+            icon = Icons.Filled.LocalFireDepartment,
+            accent = accent,
+            tagline = "Classic rules supercharged with every trick & power-up!",
+            bullets = listOf(
+                "Classic base rules: bring all 4 tokens home to win with an unlocked home column, two-dice opening rolls, bonus single-die rolls, the three-6s rule, exact finish, and 8 safe squares.",
+                "Magic Power-Ups: grab Rockets (+1–8 boost), Double Dice (2× one die), Golden 6, Shields (2-turn protection), and hidden Bomb Traps spawning every 2 rounds.",
+                "Arrow Shortcuts: land exactly on any of the 4 glowing curved arrows on the outer track to shoot 6 squares ahead.",
+                "Blockades & Joint Tokens: stack 2 of your own tokens on a non-safe square to form an impassable Blockade wall and merge them into a twin Joint Token (\"2\" badge) that moves together on 1 die!",
+                "Chaos Events: every 3 full rounds, Moving Stars, Linked Portals, Dice Storm (2× dice), Earthquake, or Lucky Wind shake up the board!"
             )
         )
         GameModeId.TIMED -> ModeRulesSpec(
@@ -368,24 +369,6 @@ private fun ModeRulesIllustration(
                     drawCircle(color = theme.red, radius = w * 0.16f, center = Offset(w * 0.64f, h * 0.42f))
                     drawCircle(color = theme.tokenEdge, radius = w * 0.08f, center = Offset(w * 0.64f, h * 0.42f), style = Stroke(2.5f))
                 }
-                GameModeId.MASTER -> {
-                    drawCircle(color = accent.copy(alpha = 0.16f), radius = w * 0.38f, center = Offset(cx, cy))
-                    drawRoundRect(
-                        color = accent,
-                        topLeft = Offset(cx - w * 0.18f, cy - h * 0.02f),
-                        size = Size(w * 0.36f, h * 0.28f),
-                        cornerRadius = CornerRadius(6f, 6f)
-                    )
-                    drawArc(
-                        color = theme.surfaceText,
-                        startAngle = 180f,
-                        sweepAngle = 180f,
-                        useCenter = false,
-                        topLeft = Offset(cx - w * 0.12f, cy - h * 0.24f),
-                        size = Size(w * 0.24f, h * 0.28f),
-                        style = Stroke(width = 5f, cap = StrokeCap.Round)
-                    )
-                }
                 GameModeId.QUICK -> {
                     val bolt = Path().apply {
                         moveTo(w * 0.56f, h * 0.14f)
@@ -416,6 +399,33 @@ private fun ModeRulesIllustration(
                     drawCircle(color = powerUpAccentColor(PowerUpType.GOLDEN_DICE, theme), radius = w * 0.15f, center = Offset(w * 0.70f, h * 0.30f))
                     drawCircle(color = powerUpAccentColor(PowerUpType.SHIELD, theme), radius = w * 0.15f, center = Offset(w * 0.30f, h * 0.70f))
                     drawCircle(color = powerUpAccentColor(PowerUpType.BOMB_TRAP, theme), radius = w * 0.15f, center = Offset(w * 0.70f, h * 0.70f))
+                }
+                GameModeId.BOMBER -> {
+                    // Fiery outer glow + classic bomb sphere + curved fuse + spark star + mini power-up dots
+                    drawCircle(color = accent.copy(alpha = 0.22f), radius = w * 0.40f, center = Offset(cx, cy + h * 0.04f))
+                    // Bomb body
+                    drawCircle(color = theme.surfaceText, radius = w * 0.23f, center = Offset(cx - w * 0.02f, cy + h * 0.12f))
+                    // Glossy highlight on bomb
+                    drawCircle(color = theme.surface.copy(alpha = 0.35f), radius = w * 0.06f, center = Offset(cx - w * 0.10f, cy + h * 0.04f))
+                    // Fuse cap
+                    drawRoundRect(
+                        color = theme.surfaceMutedText,
+                        topLeft = Offset(cx - w * 0.07f, cy - h * 0.15f),
+                        size = Size(w * 0.12f, h * 0.09f),
+                        cornerRadius = CornerRadius(3f, 3f)
+                    )
+                    // Curved fuse
+                    val fuse = Path().apply {
+                        moveTo(cx, cy - h * 0.14f)
+                        quadraticTo(cx + w * 0.10f, cy - h * 0.32f, cx + w * 0.24f, cy - h * 0.26f)
+                    }
+                    drawPath(fuse, color = accent, style = Stroke(width = 4.5f, cap = StrokeCap.Round))
+                    // Bright spark star at fuse tip
+                    drawMiniStar(Offset(cx + w * 0.26f, cy - h * 0.25f), w * 0.14f, w * 0.06f, theme.yellow)
+                    // Corner dots representing Magic / Arrow / Shield / Chaos tricks
+                    drawCircle(color = powerUpAccentColor(PowerUpType.ROCKET, theme), radius = w * 0.07f, center = Offset(w * 0.18f, h * 0.24f))
+                    drawCircle(color = powerUpAccentColor(PowerUpType.SHIELD, theme), radius = w * 0.07f, center = Offset(w * 0.18f, h * 0.78f))
+                    drawCircle(color = theme.green, radius = w * 0.07f, center = Offset(w * 0.82f, h * 0.78f))
                 }
                 GameModeId.TIMED -> {
                     drawCircle(color = accent.copy(alpha = 0.16f), radius = w * 0.34f, center = Offset(cx, cy + 3f))

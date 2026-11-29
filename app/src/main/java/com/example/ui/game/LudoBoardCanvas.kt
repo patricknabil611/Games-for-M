@@ -50,6 +50,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
+import com.example.data.LocalGraphicsConfig
 import com.example.engine.BombTrap
 import com.example.engine.GameModeId
 import com.example.engine.GameState
@@ -62,6 +63,7 @@ import com.example.engine.RuleSetRegistry
 import com.example.engine.Token
 import com.example.engine.TokenRef
 import com.example.engine.TurnPhase
+import com.example.ui.graphics.BoardDrawScratch
 import com.example.ui.theme.BaseCornerStyle
 import com.example.ui.theme.LocalLudoTheme
 import com.example.ui.theme.LudoTheme
@@ -86,7 +88,8 @@ private data class RenderToken(
     val isAnimating: Boolean,
     val shieldTurnsRemaining: Int,
     val isShieldTarget: Boolean,
-    val isJoint: Boolean = false
+    val isJoint: Boolean = false,
+    val isActivePlayersToken: Boolean = false
 )
 
 private data class SquareStackBadge(
@@ -117,15 +120,23 @@ fun LudoBoardCanvas(
     isLocalPlayersTurn: Boolean = true,
     onOutOfTurnTap: ((TokenRef?) -> Unit)? = null,
     localViewerColor: PlayerColor? = null,
+    boardQuarterTurns: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val theme = LocalLudoTheme.current
+    val graphics = LocalGraphicsConfig.current
+    val scratch = remember { BoardDrawScratch() }
     val gameState = uiState.gameState
     val textMeasurer = rememberTextMeasurer()
+    val qt = boardQuarterTurns.mod(4)
 
-    val activeBlockades = remember(gameState.mode, gameState.matchFormat, gameState.players, gameState.chaosState) {
-        if (gameState.mode == GameModeId.BLOCKADES) {
-            LudoEngine(RuleSetRegistry.forMode(gameState.mode, gameState.matchFormat)).activeBlockades(gameState)
+    val ruleSet = remember(gameState.mode, gameState.matchFormat) {
+        RuleSetRegistry.forMode(gameState.mode, gameState.matchFormat)
+    }
+
+    val activeBlockades = remember(ruleSet, gameState.players, gameState.chaosState) {
+        if (ruleSet.blockadesEnabled) {
+            LudoEngine(ruleSet).activeBlockades(gameState)
         } else {
             emptyMap()
         }
@@ -151,8 +162,8 @@ fun LudoBoardCanvas(
     val needsPulse = (isLocalPlayersTurn &&
         gameState.phase == TurnPhase.AWAITING_MOVE &&
         !gameState.activePlayer.setup.isBot) ||
-        gameState.mode == GameModeId.ARROW ||
-        (gameState.mode == GameModeId.MAGIC &&
+        ruleSet.arrowsEnabled ||
+        (ruleSet.magicItemsEnabled &&
             (gameState.powerUpState.tiles.isNotEmpty() || gameState.powerUpState.bombs.isNotEmpty())) ||
         activeBombTargetIndices.isNotEmpty() ||
         (isLocalPlayersTurn && uiState.powerUpTargeting != null)
@@ -163,7 +174,7 @@ fun LudoBoardCanvas(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(650),
+                animation = tween(graphics.scaleInt(650, minMs = 240)),
                 repeatMode = RepeatMode.Reverse
             ),
             label = "movablePulseValue"
@@ -173,6 +184,23 @@ fun LudoBoardCanvas(
         0.5f
     }
 
+    // Gentle neon glow pulse on the active player's tokens — runs ONLY when Neon token glow is enabled
+    val activeTurnGlowPulse = if (graphics.tokenGlowEnabled && !gameState.isMatchFinished) {
+        val glowTransition = rememberInfiniteTransition(label = "neonTokenGlowPulse")
+        val animated by glowTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(graphics.scaleInt(1050, minMs = 360)),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "neonTokenGlowValue"
+        )
+        animated
+    } else {
+        0f
+    }
+
     val hasPortals = gameState.chaosState.portalPair != null
     val portalSpin = if (hasPortals) {
         val spinTransition = rememberInfiniteTransition(label = "portalSpinTransition")
@@ -180,7 +208,7 @@ fun LudoBoardCanvas(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
-                animation = tween(2600, easing = LinearEasing),
+                animation = tween(graphics.scaleInt(2600, minMs = 800), easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "portalSpin"
@@ -191,18 +219,22 @@ fun LudoBoardCanvas(
     }
 
     val burstProgress = remember { Animatable(1f) }
-    LaunchedEffect(uiState.captureBurst?.triggerKey) {
-        if (uiState.captureBurst != null) {
+    LaunchedEffect(uiState.captureBurst?.triggerKey, graphics.particleEffectsEnabled) {
+        if (uiState.captureBurst != null && graphics.particleEffectsEnabled) {
             burstProgress.snapTo(0f)
-            burstProgress.animateTo(1f, tween(durationMillis = 480))
+            burstProgress.animateTo(1f, tween(durationMillis = graphics.scaleInt(520, minMs = 180)))
+        } else {
+            burstProgress.snapTo(1f)
         }
     }
 
     val explosionProgress = remember { Animatable(1f) }
-    LaunchedEffect(uiState.bombExplosionBurst?.triggerKey) {
-        if (uiState.bombExplosionBurst != null) {
+    LaunchedEffect(uiState.bombExplosionBurst?.triggerKey, graphics.particleEffectsEnabled) {
+        if (uiState.bombExplosionBurst != null && graphics.particleEffectsEnabled) {
             explosionProgress.snapTo(0f)
-            explosionProgress.animateTo(1f, tween(durationMillis = 620))
+            explosionProgress.animateTo(1f, tween(durationMillis = graphics.scaleInt(620, minMs = 200)))
+        } else {
+            explosionProgress.snapTo(1f)
         }
     }
 
@@ -210,8 +242,30 @@ fun LudoBoardCanvas(
     LaunchedEffect(gameState.lastHomeUnlockEventId) {
         if (gameState.lastHomeUnlockEventId > 0 && gameState.lastHomeUnlockedColor != null) {
             lockBreakProgress.snapTo(0f)
-            lockBreakProgress.animateTo(1f, tween(durationMillis = 720))
+            lockBreakProgress.animateTo(1f, tween(durationMillis = graphics.scaleInt(720, minMs = 240)))
         }
+    }
+
+    // Record capped light trail behind moving token (only when Neon token glow is enabled)
+    if (graphics.tokenGlowEnabled && uiState.isAnimatingMove && uiState.animatingToken != null) {
+        val (animViewR, animViewC) = LudoBoardGeometry.toViewPosition(
+            uiState.animatingRow,
+            uiState.animatingCol,
+            qt
+        )
+        scratch.recordMoveTrail(uiState.animatingToken, animViewR, animViewC)
+    } else {
+        scratch.clearMoveTrail()
+    }
+
+    // Record capped comet streaks behind captured tokens flying home (only when Particle effects enabled)
+    if (graphics.particleEffectsEnabled && uiState.flyingCapturedTokens.isNotEmpty()) {
+        for (flying in uiState.flyingCapturedTokens) {
+            val (viewR, viewC) = LudoBoardGeometry.toViewPosition(flying.row, flying.col, qt)
+            scratch.recordFlyingTrail(TokenRef(flying.color, flying.tokenId), viewR, viewC)
+        }
+    } else {
+        scratch.clearFlyingTrails()
     }
 
     val (renderTokens, stackBadges) = remember(
@@ -219,6 +273,7 @@ fun LudoBoardCanvas(
         theme,
         isLocalPlayersTurn,
         selectedTokenRef,
+        qt,
         uiState.animatingToken,
         uiState.animatingRow,
         uiState.animatingCol,
@@ -230,7 +285,8 @@ fun LudoBoardCanvas(
             uiState = uiState,
             theme = theme,
             selectedTokenRef = selectedTokenRef,
-            isLocalPlayersTurn = isLocalPlayersTurn
+            isLocalPlayersTurn = isLocalPlayersTurn,
+            boardQuarterTurns = qt
         )
         tokens.sortedWith(
             compareBy<RenderToken> { it.isAnimating }
@@ -245,24 +301,24 @@ fun LudoBoardCanvas(
         contentAlignment = Alignment.Center
     ) {
         val boardSide = min(maxWidth, maxHeight)
-        val hasFrame = theme.frame != null && theme.framePadding > 0.dp
+        val frameColor = theme.frame
 
-        val outerModifier = if (hasFrame) {
+        val outerModifier = if (frameColor != null && theme.framePadding > 0.dp) {
             Modifier
                 .size(boardSide)
                 .ludoShadow(theme.boardShadow, theme.frameRadius)
                 .clip(RoundedCornerShape(theme.frameRadius))
-                .background(theme.frame!!)
+                .background(frameColor)
                 .padding(theme.framePadding)
                 .clip(RoundedCornerShape(theme.boardRadius))
                 .background(theme.board)
                 .testTag("ludo_board")
         } else {
-            // Borderless board (Arcade Light): NO frame, NO border, NO shadow; board == bg
+            // Borderless board (Arcade Light): blends cleanly into page background (and ambient light when enabled)
             Modifier
                 .size(boardSide)
                 .clip(RoundedCornerShape(theme.boardRadius))
-                .background(theme.board)
+                .background(if (graphics.animatedBackgroundEnabled) Color.Transparent else theme.board)
                 .testTag("ludo_board")
         }
 
@@ -272,6 +328,7 @@ fun LudoBoardCanvas(
                     .fillMaxSize()
                     .pointerInput(
                         renderTokens,
+                        qt,
                         gameState.phase,
                         isLocalPlayersTurn,
                         uiState.isAnimatingMove,
@@ -300,11 +357,13 @@ fun LudoBoardCanvas(
 
                             if (activeBombTargetIndices.isNotEmpty()) {
                                 val closestSq = activeBombTargetIndices.minByOrNull { sq ->
-                                    val (sqR, sqC) = LudoBoardGeometry.outerTrackCenter(sq)
+                                    val (rawR, rawC) = LudoBoardGeometry.outerTrackCenter(sq)
+                                    val (sqR, sqC) = LudoBoardGeometry.toViewPosition(rawR, rawC, qt)
                                     hypot(sqR - tapRow, sqC - tapCol)
                                 }
                                 if (closestSq != null) {
-                                    val (sqR, sqC) = LudoBoardGeometry.outerTrackCenter(closestSq)
+                                    val (rawR, rawC) = LudoBoardGeometry.outerTrackCenter(closestSq)
+                                    val (sqR, sqC) = LudoBoardGeometry.toViewPosition(rawR, rawC, qt)
                                     if (hypot(sqR - tapRow, sqC - tapCol) <= 0.95f) {
                                         onBombSquareSelected(closestSq)
                                     }
@@ -359,32 +418,48 @@ fun LudoBoardCanvas(
                 val cell = size.width / LudoBoardGeometry.GRID_SIZE.toFloat()
 
                 // 1. Outer track squares with Start squares + outlined Star safe squares
-                drawOuterTrackCells(cell, gameState.activeSafeTrackIndices(), theme)
+                drawOuterTrackCells(
+                    cell = cell,
+                    activeSafeIndices = gameState.activeSafeTrackIndices(),
+                    boardQuarterTurns = qt,
+                    theme = theme,
+                    boardDepthEnabled = graphics.boardDepthEnabled,
+                    scratch = scratch
+                )
 
                 // 2. 4 colored home columns (+ Master mode lock icon & break animation)
                 drawHomeColumns(
                     cell = cell,
                     gameState = gameState,
+                    boardQuarterTurns = qt,
                     theme = theme,
                     unlockAnimColor = gameState.lastHomeUnlockedColor,
-                    unlockAnimProgress = lockBreakProgress.value
+                    unlockAnimProgress = lockBreakProgress.value,
+                    boardDepthEnabled = graphics.boardDepthEnabled,
+                    scratch = scratch
                 )
 
                 // 3. Arrow Mode curved shortcut arrows
-                if (gameState.mode == GameModeId.ARROW) {
-                    drawArrowModeShortcuts(cell = cell, pulse = highlightPulse, theme = theme)
+                if (ruleSet.arrowsEnabled) {
+                    drawArrowModeShortcuts(
+                        cell = cell,
+                        pulse = highlightPulse,
+                        boardQuarterTurns = qt,
+                        theme = theme,
+                        scratch = scratch
+                    )
                 }
 
                 // 4. Chaos Portals
                 gameState.chaosState.portalPair?.let { (pA, pB) ->
-                    drawPortalAtTrackIndex(pA, cell, portalSpin, theme)
-                    drawPortalAtTrackIndex(pB, cell, -portalSpin, theme)
+                    drawPortalAtTrackIndex(pA, cell, portalSpin, qt, theme)
+                    drawPortalAtTrackIndex(pB, cell, -portalSpin, qt, theme)
                 }
 
                 // 5. Magic Mode item tiles, owner-visible hidden bombs, and bomb target highlights
-                if (gameState.mode == GameModeId.MAGIC) {
+                if (ruleSet.magicItemsEnabled) {
                     for (tile in gameState.powerUpState.tiles) {
-                        drawPowerUpTile(tile, cell, highlightPulse, theme)
+                        drawPowerUpTile(tile, cell, highlightPulse, qt, theme, scratch)
                     }
 
                     val visibleBombOwner = localViewerColor
@@ -392,29 +467,33 @@ fun LudoBoardCanvas(
                     if (visibleBombOwner != null) {
                         for (bomb in gameState.powerUpState.bombs) {
                             if (bomb.ownerColor == visibleBombOwner) {
-                                drawOwnerHiddenBomb(bomb, cell, highlightPulse, textMeasurer, theme)
+                                drawOwnerHiddenBomb(bomb, cell, highlightPulse, qt, textMeasurer, theme)
                             }
                         }
                     }
 
                     for (sq in activeBombTargetIndices) {
-                        drawBombTargetSquare(sq, cell, highlightPulse, theme)
+                        drawBombTargetSquare(sq, cell, highlightPulse, qt, theme)
                     }
                 }
 
-                // 6. 4 corner 6x6 bases
-                drawCornerBase(PlayerColor.RED, 0, 0, cell, gameState.activePlayer.color == PlayerColor.RED, theme)
-                drawCornerBase(PlayerColor.GREEN, 0, 9, cell, gameState.activePlayer.color == PlayerColor.GREEN, theme)
-                drawCornerBase(PlayerColor.YELLOW, 9, 9, cell, gameState.activePlayer.color == PlayerColor.YELLOW, theme)
-                drawCornerBase(PlayerColor.BLUE, 9, 0, cell, gameState.activePlayer.color == PlayerColor.BLUE, theme)
+                // 6. 4 corner 6x6 bases rotated to match visual perspective
+                val tlColor = LudoBoardGeometry.colorAtVisualCorner(0, qt)
+                val trColor = LudoBoardGeometry.colorAtVisualCorner(1, qt)
+                val brColor = LudoBoardGeometry.colorAtVisualCorner(2, qt)
+                val blColor = LudoBoardGeometry.colorAtVisualCorner(3, qt)
+                drawCornerBase(tlColor, 0, 0, cell, gameState.activePlayer.color == tlColor, qt, theme, graphics.boardDepthEnabled, scratch)
+                drawCornerBase(trColor, 0, 9, cell, gameState.activePlayer.color == trColor, qt, theme, graphics.boardDepthEnabled, scratch)
+                drawCornerBase(brColor, 9, 9, cell, gameState.activePlayer.color == brColor, qt, theme, graphics.boardDepthEnabled, scratch)
+                drawCornerBase(blColor, 9, 0, cell, gameState.activePlayer.color == blColor, qt, theme, graphics.boardDepthEnabled, scratch)
 
                 // 7. Center 3x3 home triangles + center circle with outlined crown
-                drawCenterHomeTriangles(cell, theme)
+                drawCenterHomeTriangles(cell, qt, theme, graphics.boardDepthEnabled, scratch)
 
                 // 8. Blockades wall emblem under stacked blockade tokens
                 if (activeBlockades.isNotEmpty()) {
                     for ((trackIdx, ownerColor) in activeBlockades) {
-                        drawBlockadeWallEmblem(trackIdx, ownerColor, cell, theme)
+                        drawBlockadeWallEmblem(trackIdx, ownerColor, cell, qt, theme)
                     }
                 }
 
@@ -423,7 +502,20 @@ fun LudoBoardCanvas(
                     drawGhostDestinationMarker(
                         ghost = ghostDestination,
                         cell = cell,
+                        boardQuarterTurns = qt,
                         theme = theme
+                    )
+                }
+
+                // 9b. Fading neon light trail behind the moving token (only when Neon token glow enabled)
+                if (graphics.tokenGlowEnabled && scratch.moveTrailPoints.size >= 2) {
+                    val trailColor = scratch.moveTrailOwner?.let { theme.playerColor(it.color) }
+                        ?: theme.playerColor(gameState.activePlayer.color)
+                    drawMoveLightTrail(
+                        trailPoints = scratch.moveTrailPoints,
+                        cell = cell,
+                        color = trailColor,
+                        scratch = scratch
                     )
                 }
 
@@ -435,8 +527,12 @@ fun LudoBoardCanvas(
                         cell = cell,
                         hopScale = scale,
                         highlightPulse = highlightPulse,
+                        activeTurnGlowPulse = activeTurnGlowPulse,
+                        boardDepthEnabled = graphics.boardDepthEnabled,
+                        tokenGlowEnabled = graphics.tokenGlowEnabled,
                         textMeasurer = textMeasurer,
-                        theme = theme
+                        theme = theme,
+                        scratch = scratch
                     )
                 }
 
@@ -450,28 +546,50 @@ fun LudoBoardCanvas(
                     )
                 }
 
-                // 12. Captured tokens flying back to base
+                // 12. Captured tokens flying back to base (+ streak when Particle effects enabled)
                 for (flying in uiState.flyingCapturedTokens) {
-                    drawFlyingCapturedToken(flying = flying, cell = cell, theme = theme)
-                }
-
-                // 13. Capture impact burst
-                val burst = uiState.captureBurst
-                if (burst != null && burstProgress.value < 1f) {
-                    drawCaptureBurst(
-                        center = Offset(burst.col * cell, burst.row * cell),
+                    if (graphics.particleEffectsEnabled) {
+                        val trail = scratch.flyingTrails[TokenRef(flying.color, flying.tokenId)]
+                        if (trail != null && trail.size >= 2) {
+                            drawFlyingCometStreak(
+                                trailPoints = trail,
+                                cell = cell,
+                                color = theme.playerColor(flying.color),
+                                scratch = scratch
+                            )
+                        }
+                    }
+                    drawFlyingCapturedToken(
+                        flying = flying,
                         cell = cell,
-                        color = theme.playerColor(burst.color),
-                        sparkColor = theme.yellow,
-                        progress = burstProgress.value
+                        boardQuarterTurns = qt,
+                        theme = theme,
+                        boardDepthEnabled = graphics.boardDepthEnabled,
+                        scratch = scratch
                     )
                 }
 
-                // 14. Bomb explosion blast
+                // 13. Capture impact burst (capturing player's color sparks; skipped when Particle effects off)
+                val burst = uiState.captureBurst
+                if (graphics.particleEffectsEnabled && burst != null && burstProgress.value < 1f) {
+                    val (burstR, burstC) = LudoBoardGeometry.toViewPosition(burst.row, burst.col, qt)
+                    drawCaptureBurst(
+                        center = Offset(burstC * cell, burstR * cell),
+                        cell = cell,
+                        capturerColor = theme.playerColor(burst.capturerColor),
+                        victimColor = theme.playerColor(burst.color),
+                        sparkAccent = theme.yellow,
+                        progress = burstProgress.value,
+                        scratch = scratch
+                    )
+                }
+
+                // 14. Bomb explosion blast (skipped when Particle effects off)
                 val boom = uiState.bombExplosionBurst
-                if (boom != null && explosionProgress.value < 1f) {
+                if (graphics.particleEffectsEnabled && boom != null && explosionProgress.value < 1f) {
+                    val (boomR, boomC) = LudoBoardGeometry.toViewPosition(boom.row, boom.col, qt)
                     drawBombExplosionBurst(
-                        center = Offset(boom.col * cell, boom.row * cell),
+                        center = Offset(boomC * cell, boomR * cell),
                         cell = cell,
                         theme = theme,
                         progress = explosionProgress.value
@@ -487,7 +605,8 @@ private fun buildRenderTokensAndBadges(
     uiState: GameUiState,
     theme: LudoTheme,
     selectedTokenRef: TokenRef?,
-    isLocalPlayersTurn: Boolean
+    isLocalPlayersTurn: Boolean,
+    boardQuarterTurns: Int
 ): Pair<List<RenderToken>, List<SquareStackBadge>> {
     val allowInteractiveHighlights = isLocalPlayersTurn &&
         !gameState.activePlayer.setup.isBot &&
@@ -554,16 +673,22 @@ private fun buildRenderTokensAndBadges(
         coordGroups.getOrPut(key) { mutableListOf() }.add(token)
     }
 
+    val activeColor = gameState.activePlayer.color
     val result = mutableListOf<RenderToken>()
     val badges = mutableListOf<SquareStackBadge>()
 
     for (token in visibleTokens) {
         val ref = TokenRef(token.color, token.id)
         if (uiState.animatingToken == ref && uiState.isAnimatingMove) {
+            val (animR, animC) = LudoBoardGeometry.toViewPosition(
+                uiState.animatingRow,
+                uiState.animatingCol,
+                boardQuarterTurns
+            )
             result += RenderToken(
                 ref = ref,
-                row = uiState.animatingRow,
-                col = uiState.animatingCol,
+                row = animR,
+                col = animC,
                 radiusScale = 1.04f,
                 isMovable = false,
                 isSelected = false,
@@ -572,15 +697,17 @@ private fun buildRenderTokensAndBadges(
                 isAnimating = true,
                 shieldTurnsRemaining = token.shieldTurnsRemaining,
                 isShieldTarget = false,
-                isJoint = token.isJoint
+                isJoint = token.isJoint,
+                isActivePlayersToken = token.color == activeColor
             )
             continue
         }
 
         if (token.isInBase || token.isHome) {
-            val (r, c) = LudoBoardGeometry.tokenBoardPosition(
+            val (rawR, rawC) = LudoBoardGeometry.tokenBoardPosition(
                 token.color, token.id, token.progress, token.outerWrap51
             )
+            val (r, c) = LudoBoardGeometry.toViewPosition(rawR, rawC, boardQuarterTurns)
             val isMovable = ref in movableSet
             result += RenderToken(
                 ref = ref,
@@ -594,16 +721,18 @@ private fun buildRenderTokensAndBadges(
                 isAnimating = false,
                 shieldTurnsRemaining = token.shieldTurnsRemaining,
                 isShieldTarget = ref in shieldTargetSet,
-                isJoint = false
+                isJoint = false,
+                isActivePlayersToken = token.color == activeColor && !token.isHome
             )
         }
     }
 
     for ((_, group) in coordGroups) {
         val count = group.size
-        val (centerR, centerC) = LudoBoardGeometry.tokenBoardPosition(
+        val (rawCenterR, rawCenterC) = LudoBoardGeometry.tokenBoardPosition(
             group.first().color, group.first().id, group.first().progress, group.first().outerWrap51
         )
+        val (centerR, centerC) = LudoBoardGeometry.toViewPosition(rawCenterR, rawCenterC, boardQuarterTurns)
         if (count >= 3) {
             badges += SquareStackBadge(
                 row = centerR,
@@ -628,7 +757,8 @@ private fun buildRenderTokensAndBadges(
                     isAnimating = false,
                     shieldTurnsRemaining = token.shieldTurnsRemaining,
                     isShieldTarget = ref in shieldTargetSet,
-                    isJoint = token.isJoint
+                    isJoint = token.isJoint,
+                    isActivePlayersToken = token.color == activeColor
                 )
             } else {
                 val angle = (2.0 * PI * idx / count) - PI / 4.0
@@ -645,7 +775,8 @@ private fun buildRenderTokensAndBadges(
                     isAnimating = false,
                     shieldTurnsRemaining = token.shieldTurnsRemaining,
                     isShieldTarget = ref in shieldTargetSet,
-                    isJoint = token.isJoint
+                    isJoint = token.isJoint,
+                    isActivePlayersToken = token.color == activeColor
                 )
             }
         }
@@ -671,10 +802,15 @@ private val HOME_ENTRY_ARROW_MAP = mapOf(
 private fun DrawScope.drawOuterTrackCells(
     cell: Float,
     activeSafeIndices: Set<Int>,
-    theme: LudoTheme
+    boardQuarterTurns: Int,
+    theme: LudoTheme,
+    boardDepthEnabled: Boolean,
+    scratch: BoardDrawScratch
 ) {
     val gridStroke = 0.5.dp.toPx().coerceAtLeast(0.8f)
-    LudoBoardGeometry.OUTER_TRACK.forEachIndexed { idx, coord ->
+    val depthLip = (cell * 0.08f).coerceAtLeast(1.5f)
+    LudoBoardGeometry.OUTER_TRACK.forEachIndexed { idx, rawCoord ->
+        val coord = LudoBoardGeometry.toViewCell(rawCoord, boardQuarterTurns)
         val topLeft = Offset(coord.col * cell, coord.row * cell)
         val cellSize = Size(cell, cell)
 
@@ -687,7 +823,31 @@ private fun DrawScope.drawOuterTrackCells(
             else -> theme.cell
         }
 
+        if (boardDepthEnabled) {
+            // Subtle drop lip under tile so track squares feel gently elevated off the board
+            drawRect(
+                color = Color.Black.copy(alpha = 0.06f),
+                topLeft = Offset(topLeft.x + 1.dp.toPx(), topLeft.y + 1.5.dp.toPx()),
+                size = cellSize
+            )
+        }
+
         drawRect(color = fill, topLeft = topLeft, size = cellSize)
+
+        if (boardDepthEnabled) {
+            // Soft bottom bevel + subtle top sheen on tiles
+            drawRect(
+                color = Color.Black.copy(alpha = if (startColor != null) 0.10f else 0.045f),
+                topLeft = Offset(topLeft.x, topLeft.y + cell - depthLip),
+                size = Size(cell, depthLip)
+            )
+            drawRect(
+                color = Color.White.copy(alpha = if (startColor != null) 0.16f else 0.35f),
+                topLeft = topLeft,
+                size = Size(cell, depthLip * 0.65f)
+            )
+        }
+
         drawRect(
             color = theme.gridLine,
             topLeft = topLeft,
@@ -702,7 +862,8 @@ private fun DrawScope.drawOuterTrackCells(
                 outerRadius = cell * 0.34f,
                 innerRadius = cell * 0.16f,
                 color = if (idx in activeSafeIndices) Color.White else Color.White.copy(alpha = 0.55f),
-                outlined = false
+                outlined = false,
+                path = scratch.path1
             )
         } else if (isSafeStar) {
             // Safe star square: theme.cell fill + outlined star in theme.starIcon
@@ -712,14 +873,16 @@ private fun DrawScope.drawOuterTrackCells(
                 innerRadius = cell * 0.16f,
                 color = theme.starIcon,
                 outlined = true,
-                strokeWidth = 1.5.dp.toPx()
+                strokeWidth = 1.5.dp.toPx(),
+                path = scratch.path1
             )
         } else if (entryInfo != null) {
             drawDirectionArrow(
                 center = center,
                 cell = cell,
-                angleDeg = entryInfo.second,
-                color = theme.playerColor(entryInfo.first).copy(alpha = 0.72f)
+                angleDeg = entryInfo.second + boardQuarterTurns * 90f,
+                color = theme.playerColor(entryInfo.first).copy(alpha = 0.72f),
+                path = scratch.path1
             )
         }
     }
@@ -728,7 +891,9 @@ private fun DrawScope.drawOuterTrackCells(
 private fun DrawScope.drawArrowModeShortcuts(
     cell: Float,
     pulse: Float,
-    theme: LudoTheme
+    boardQuarterTurns: Int,
+    theme: LudoTheme,
+    scratch: BoardDrawScratch
 ) {
     val boardCenter = Offset(7.5f * cell, 7.5f * cell)
     val glowColor = theme.green
@@ -736,8 +901,10 @@ private fun DrawScope.drawArrowModeShortcuts(
     val highlightColor = lerp(theme.green, Color.White, 0.65f)
 
     for ((tailIdx, tipIdx) in LudoBoardGeometry.ARROW_SHORTCUTS) {
-        val (tailR, tailC) = LudoBoardGeometry.outerTrackCenter(tailIdx)
-        val (tipR, tipC) = LudoBoardGeometry.outerTrackCenter(tipIdx)
+        val (rawTailR, rawTailC) = LudoBoardGeometry.outerTrackCenter(tailIdx)
+        val (rawTipR, rawTipC) = LudoBoardGeometry.outerTrackCenter(tipIdx)
+        val (tailR, tailC) = LudoBoardGeometry.toViewPosition(rawTailR, rawTailC, boardQuarterTurns)
+        val (tipR, tipC) = LudoBoardGeometry.toViewPosition(rawTipR, rawTipC, boardQuarterTurns)
         val start = Offset(tailC * cell, tailR * cell)
         val end = Offset(tipC * cell, tipR * cell)
 
@@ -759,10 +926,10 @@ private fun DrawScope.drawArrowModeShortcuts(
         val ctrlY = midY + (boardCenter.y - midY) * 0.22f
         val control = Offset(ctrlX, ctrlY)
 
-        val curvePath = Path().apply {
-            moveTo(start.x, start.y)
-            quadraticTo(control.x, control.y, end.x, end.y)
-        }
+        val curvePath = scratch.path1
+        curvePath.reset()
+        curvePath.moveTo(start.x, start.y)
+        curvePath.quadraticTo(control.x, control.y, end.x, end.y)
 
         drawPath(
             path = curvePath,
@@ -791,12 +958,12 @@ private fun DrawScope.drawArrowModeShortcuts(
             end.x - (headLen * cos(angleRad + spreadRad)).toFloat(),
             end.y - (headLen * sin(angleRad + spreadRad)).toFloat()
         )
-        val headPath = Path().apply {
-            moveTo(end.x, end.y)
-            lineTo(leftWing.x, leftWing.y)
-            lineTo(rightWing.x, rightWing.y)
-            close()
-        }
+        val headPath = scratch.path2
+        headPath.reset()
+        headPath.moveTo(end.x, end.y)
+        headPath.lineTo(leftWing.x, leftWing.y)
+        headPath.lineTo(rightWing.x, rightWing.y)
+        headPath.close()
         drawPath(path = headPath, color = coreColor)
         drawPath(
             path = headPath,
@@ -810,9 +977,11 @@ private fun DrawScope.drawBlockadeWallEmblem(
     trackIndex: Int,
     ownerColor: PlayerColor,
     cell: Float,
+    boardQuarterTurns: Int,
     theme: LudoTheme
 ) {
-    val coord = LudoBoardGeometry.OUTER_TRACK[trackIndex.mod(Token.TRACK_LENGTH)]
+    val rawCoord = LudoBoardGeometry.OUTER_TRACK[trackIndex.mod(Token.TRACK_LENGTH)]
+    val coord = LudoBoardGeometry.toViewCell(rawCoord, boardQuarterTurns)
     val topLeft = Offset(coord.col * cell, coord.row * cell)
     val palette = theme.playerPalette(ownerColor)
 
@@ -858,7 +1027,8 @@ private fun DrawScope.drawDirectionArrow(
     center: Offset,
     cell: Float,
     angleDeg: Float,
-    color: Color
+    color: Color,
+    path: Path
 ) {
     val shaft = cell * 0.22f
     val wing = cell * 0.15f
@@ -871,13 +1041,12 @@ private fun DrawScope.drawDirectionArrow(
             strokeWidth = strokeW,
             cap = StrokeCap.Round
         )
-        val chevron = Path().apply {
-            moveTo(center.x + shaft - wing, center.y - wing)
-            lineTo(center.x + shaft, center.y)
-            lineTo(center.x + shaft - wing, center.y + wing)
-        }
+        path.reset()
+        path.moveTo(center.x + shaft - wing, center.y - wing)
+        path.lineTo(center.x + shaft, center.y)
+        path.lineTo(center.x + shaft - wing, center.y + wing)
         drawPath(
-            path = chevron,
+            path = path,
             color = color,
             style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
@@ -888,9 +1057,12 @@ private fun DrawScope.drawPowerUpTile(
     tile: PowerUpTile,
     cell: Float,
     pulse: Float,
-    theme: LudoTheme
+    boardQuarterTurns: Int,
+    theme: LudoTheme,
+    scratch: BoardDrawScratch
 ) {
-    val coord = LudoBoardGeometry.OUTER_TRACK[tile.trackIndex.mod(Token.TRACK_LENGTH)]
+    val rawCoord = LudoBoardGeometry.OUTER_TRACK[tile.trackIndex.mod(Token.TRACK_LENGTH)]
+    val coord = LudoBoardGeometry.toViewCell(rawCoord, boardQuarterTurns)
     val topLeft = Offset(coord.col * cell, coord.row * cell)
     val center = Offset((coord.col + 0.5f) * cell, (coord.row + 0.5f) * cell)
     val accent = powerUpAccentColor(tile.type, theme)
@@ -915,14 +1087,14 @@ private fun DrawScope.drawPowerUpTile(
             rotate(degrees = 45f, pivot = center) {
                 val bodyW = cell * 0.22f
                 val bodyH = cell * 0.44f
-                val nose = Path().apply {
-                    moveTo(center.x, center.y - bodyH * 0.68f)
-                    lineTo(center.x + bodyW * 0.65f, center.y - bodyH * 0.15f)
-                    lineTo(center.x + bodyW * 0.55f, center.y + bodyH * 0.42f)
-                    lineTo(center.x - bodyW * 0.55f, center.y + bodyH * 0.42f)
-                    lineTo(center.x - bodyW * 0.65f, center.y - bodyH * 0.15f)
-                    close()
-                }
+                val nose = scratch.path1
+                nose.reset()
+                nose.moveTo(center.x, center.y - bodyH * 0.68f)
+                nose.lineTo(center.x + bodyW * 0.65f, center.y - bodyH * 0.15f)
+                nose.lineTo(center.x + bodyW * 0.55f, center.y + bodyH * 0.42f)
+                nose.lineTo(center.x - bodyW * 0.55f, center.y + bodyH * 0.42f)
+                nose.lineTo(center.x - bodyW * 0.65f, center.y - bodyH * 0.15f)
+                nose.close()
                 drawPath(nose, color = accent)
                 drawPath(nose, color = Color.White, style = Stroke(width = cell * 0.045f))
                 drawCircle(color = Color.White, radius = cell * 0.075f, center = Offset(center.x, center.y - bodyH * 0.12f))
@@ -1065,10 +1237,12 @@ private fun DrawScope.drawOwnerHiddenBomb(
     bomb: BombTrap,
     cell: Float,
     pulse: Float,
+    boardQuarterTurns: Int,
     textMeasurer: TextMeasurer,
     theme: LudoTheme
 ) {
-    val coord = LudoBoardGeometry.OUTER_TRACK[bomb.trackIndex.mod(Token.TRACK_LENGTH)]
+    val rawCoord = LudoBoardGeometry.OUTER_TRACK[bomb.trackIndex.mod(Token.TRACK_LENGTH)]
+    val coord = LudoBoardGeometry.toViewCell(rawCoord, boardQuarterTurns)
     val center = Offset((coord.col + 0.5f) * cell, (coord.row + 0.5f) * cell)
     val crimson = theme.red
 
@@ -1127,9 +1301,11 @@ private fun DrawScope.drawBombTargetSquare(
     trackIndex: Int,
     cell: Float,
     pulse: Float,
+    boardQuarterTurns: Int,
     theme: LudoTheme
 ) {
-    val coord = LudoBoardGeometry.OUTER_TRACK[trackIndex.mod(Token.TRACK_LENGTH)]
+    val rawCoord = LudoBoardGeometry.OUTER_TRACK[trackIndex.mod(Token.TRACK_LENGTH)]
+    val coord = LudoBoardGeometry.toViewCell(rawCoord, boardQuarterTurns)
     val topLeft = Offset(coord.col * cell, coord.row * cell)
     val center = Offset((coord.col + 0.5f) * cell, (coord.row + 0.5f) * cell)
     val crimson = theme.red
@@ -1156,25 +1332,31 @@ private fun DrawScope.drawBombTargetSquare(
 private fun DrawScope.drawHomeColumns(
     cell: Float,
     gameState: GameState,
+    boardQuarterTurns: Int,
     theme: LudoTheme,
     unlockAnimColor: PlayerColor?,
-    unlockAnimProgress: Float
+    unlockAnimProgress: Float,
+    boardDepthEnabled: Boolean,
+    scratch: BoardDrawScratch
 ) {
     val gridStroke = 0.5.dp.toPx().coerceAtLeast(0.8f)
+    val depthLip = (cell * 0.08f).coerceAtLeast(1.5f)
     for (color in PlayerColor.entries) {
         val playerColor = theme.playerColor(color)
         val coords = LudoBoardGeometry.homeColumnCoords(color)
         val player = gameState.playerByColor(color)
-        val isMasterLocked = gameState.mode == GameModeId.MASTER &&
+        val isMasterLocked = RuleSetRegistry.forMode(gameState.mode, gameState.matchFormat)
+            .requiresCaptureBeforeHomeColumn &&
             player != null && !player.hasCapturedOpponent
         val arrowAngle = when (color) {
             PlayerColor.RED -> 0f
             PlayerColor.GREEN -> 90f
             PlayerColor.YELLOW -> 180f
             PlayerColor.BLUE -> 270f
-        }
+        } + boardQuarterTurns * 90f
 
-        coords.forEachIndexed { idx, coord ->
+        coords.forEachIndexed { idx, rawCoord ->
+            val coord = LudoBoardGeometry.toViewCell(rawCoord, boardQuarterTurns)
             val topLeft = Offset(coord.col * cell, coord.row * cell)
             val fillAlpha = if (isMasterLocked) 0.52f else 1f
             drawRect(
@@ -1182,6 +1364,18 @@ private fun DrawScope.drawHomeColumns(
                 topLeft = topLeft,
                 size = Size(cell, cell)
             )
+            if (boardDepthEnabled) {
+                drawRect(
+                    color = Color.Black.copy(alpha = 0.11f * fillAlpha),
+                    topLeft = Offset(topLeft.x, topLeft.y + cell - depthLip),
+                    size = Size(cell, depthLip)
+                )
+                drawRect(
+                    color = Color.White.copy(alpha = 0.16f * fillAlpha),
+                    topLeft = topLeft,
+                    size = Size(cell, depthLip * 0.6f)
+                )
+            }
             drawRect(
                 color = theme.board.copy(alpha = 0.45f),
                 topLeft = topLeft,
@@ -1198,7 +1392,8 @@ private fun DrawScope.drawHomeColumns(
                     center = center,
                     cell = cell * 0.82f,
                     angleDeg = arrowAngle,
-                    color = Color.White.copy(alpha = 0.48f)
+                    color = Color.White.copy(alpha = 0.48f),
+                    path = scratch.path1
                 )
             }
         }
@@ -1278,9 +1473,11 @@ private fun DrawScope.drawPortalAtTrackIndex(
     trackIndex: Int,
     cell: Float,
     spinDegrees: Float,
+    boardQuarterTurns: Int,
     theme: LudoTheme
 ) {
-    val coord = LudoBoardGeometry.OUTER_TRACK[trackIndex.mod(Token.TRACK_LENGTH)]
+    val rawCoord = LudoBoardGeometry.OUTER_TRACK[trackIndex.mod(Token.TRACK_LENGTH)]
+    val coord = LudoBoardGeometry.toViewCell(rawCoord, boardQuarterTurns)
     val center = Offset((coord.col + 0.5f) * cell, (coord.row + 0.5f) * cell)
     val violet = lerp(theme.blue, theme.red, 0.48f)
     rotate(degrees = spinDegrees, pivot = center) {
@@ -1318,7 +1515,10 @@ private fun DrawScope.drawCornerBase(
     startCol: Int,
     cell: Float,
     isActive: Boolean,
-    theme: LudoTheme
+    boardQuarterTurns: Int,
+    theme: LudoTheme,
+    boardDepthEnabled: Boolean,
+    scratch: BoardDrawScratch
 ) {
     val playerColor = theme.playerColor(color)
     val x = startCol * cell
@@ -1327,6 +1527,25 @@ private fun DrawScope.drawCornerBase(
     val baseFill = when (theme.baseStyle) {
         BaseCornerStyle.SOLID -> playerColor
         BaseCornerStyle.TINT -> playerColor.copy(alpha = 0.18f)
+    }
+
+    if (boardDepthEnabled) {
+        // Subtle soft drop shadow under the 6x6 home base area
+        val baseShadowBlur = 5.dp.toPx()
+        val baseShadowOffset = 2.dp.toPx()
+        drawIntoCanvas { canvas ->
+            val paint = scratch.prepareShadowPaint(
+                color = Color.Black.copy(alpha = 0.10f),
+                blurPx = baseShadowBlur
+            )
+            canvas.nativeCanvas.drawRect(
+                x + 1.dp.toPx(),
+                y + baseShadowOffset,
+                x + boxSize - 1.dp.toPx(),
+                y + boxSize + baseShadowOffset,
+                paint
+            )
+        }
     }
 
     drawRect(
@@ -1350,6 +1569,27 @@ private fun DrawScope.drawCornerBase(
     val innerSize = boxSize - pad * 2f
     val cornerRadiusPx = 14.dp.toPx().coerceAtMost(innerSize * 0.28f)
     val cornerR = CornerRadius(cornerRadiusPx, cornerRadiusPx)
+
+    if (boardDepthEnabled) {
+        val shadowOffsetY = 3.dp.toPx()
+        val blurPx = 6.dp.toPx()
+        drawIntoCanvas { canvas ->
+            val paint = scratch.prepareShadowPaint(
+                color = Color.Black.copy(alpha = 0.14f),
+                blurPx = blurPx
+            )
+            canvas.nativeCanvas.drawRoundRect(
+                x + pad,
+                y + pad + shadowOffsetY,
+                x + pad + innerSize,
+                y + pad + innerSize + shadowOffsetY,
+                cornerRadiusPx,
+                cornerRadiusPx,
+                paint
+            )
+        }
+    }
+
     drawRoundRect(
         color = theme.baseInner,
         topLeft = Offset(x + pad, y + pad),
@@ -1361,8 +1601,17 @@ private fun DrawScope.drawCornerBase(
     val spotRadius = size.width * 0.0375f
     val spotRingWidth = 2.dp.toPx()
     for (tokenId in 0..3) {
-        val (tr, tc) = LudoBoardGeometry.baseTokenCenter(color, tokenId)
+        val (rawTr, rawTc) = LudoBoardGeometry.baseTokenCenter(color, tokenId)
+        val (tr, tc) = LudoBoardGeometry.toViewPosition(rawTr, rawTc, boardQuarterTurns)
         val center = Offset(tc * cell, tr * cell)
+        if (boardDepthEnabled) {
+            // Subtle recessed pocket shadow inside each home yard circle
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.06f),
+                radius = spotRadius,
+                center = Offset(center.x, center.y + 1.dp.toPx())
+            )
+        }
         drawCircle(
             color = playerColor.copy(alpha = 0.15f),
             radius = spotRadius,
@@ -1377,7 +1626,13 @@ private fun DrawScope.drawCornerBase(
     }
 }
 
-private fun DrawScope.drawCenterHomeTriangles(cell: Float, theme: LudoTheme) {
+private fun DrawScope.drawCenterHomeTriangles(
+    cell: Float,
+    boardQuarterTurns: Int,
+    theme: LudoTheme,
+    boardDepthEnabled: Boolean,
+    scratch: BoardDrawScratch
+) {
     val left = 6f * cell
     val top = 6f * cell
     val right = 9f * cell
@@ -1385,13 +1640,27 @@ private fun DrawScope.drawCenterHomeTriangles(cell: Float, theme: LudoTheme) {
     val cx = 7.5f * cell
     val cy = 7.5f * cell
 
-    drawTriangle(Offset(left, top), Offset(left, bottom), Offset(cx, cy), theme.red, theme.board)
-    drawTriangle(Offset(left, top), Offset(right, top), Offset(cx, cy), theme.green, theme.board)
-    drawTriangle(Offset(right, top), Offset(right, bottom), Offset(cx, cy), theme.yellow, theme.board)
-    drawTriangle(Offset(left, bottom), Offset(right, bottom), Offset(cx, cy), theme.blue, theme.board)
+    val leftColor = theme.playerColor(LudoBoardGeometry.colorAtVisualCorner(0, boardQuarterTurns))
+    val topColor = theme.playerColor(LudoBoardGeometry.colorAtVisualCorner(1, boardQuarterTurns))
+    val rightColor = theme.playerColor(LudoBoardGeometry.colorAtVisualCorner(2, boardQuarterTurns))
+    val bottomColor = theme.playerColor(LudoBoardGeometry.colorAtVisualCorner(3, boardQuarterTurns))
+
+    drawTriangle(Offset(left, top), Offset(left, bottom), Offset(cx, cy), leftColor, theme.board, scratch.path1)
+    drawTriangle(Offset(left, top), Offset(right, top), Offset(cx, cy), topColor, theme.board, scratch.path1)
+    drawTriangle(Offset(right, top), Offset(right, bottom), Offset(cx, cy), rightColor, theme.board, scratch.path1)
+    drawTriangle(Offset(left, bottom), Offset(right, bottom), Offset(cx, cy), bottomColor, theme.board, scratch.path1)
 
     // Center circle in theme.board holding an outlined crown in theme.crownIcon
     val centerRadius = cell * 0.54f
+    if (boardDepthEnabled) {
+        drawIntoCanvas { canvas ->
+            val paint = scratch.prepareShadowPaint(
+                color = Color.Black.copy(alpha = 0.18f),
+                blurPx = 5.dp.toPx()
+            )
+            canvas.nativeCanvas.drawCircle(cx, cy + 2.dp.toPx(), centerRadius, paint)
+        }
+    }
     drawCircle(
         color = theme.board,
         radius = centerRadius,
@@ -1401,7 +1670,8 @@ private fun DrawScope.drawCenterHomeTriangles(cell: Float, theme: LudoTheme) {
         center = Offset(cx, cy),
         width = centerRadius * 1.18f,
         height = centerRadius * 0.88f,
-        color = theme.crownIcon
+        color = theme.crownIcon,
+        path = scratch.path1
     )
 }
 
@@ -1409,7 +1679,8 @@ private fun DrawScope.drawOutlinedCrown(
     center: Offset,
     width: Float,
     height: Float,
-    color: Color
+    color: Color,
+    path: Path
 ) {
     val left = center.x - width / 2f
     val right = center.x + width / 2f
@@ -1417,16 +1688,15 @@ private fun DrawScope.drawOutlinedCrown(
     val top = center.y - height * 0.48f
     val valleyY = center.y + height * 0.04f
 
-    val path = Path().apply {
-        moveTo(left + width * 0.10f, bottom)
-        lineTo(left, top + height * 0.22f)
-        lineTo(left + width * 0.28f, valleyY)
-        lineTo(center.x, top)
-        lineTo(right - width * 0.28f, valleyY)
-        lineTo(right, top + height * 0.22f)
-        lineTo(right - width * 0.10f, bottom)
-        close()
-    }
+    path.reset()
+    path.moveTo(left + width * 0.10f, bottom)
+    path.lineTo(left, top + height * 0.22f)
+    path.lineTo(left + width * 0.28f, valleyY)
+    path.lineTo(center.x, top)
+    path.lineTo(right - width * 0.28f, valleyY)
+    path.lineTo(right, top + height * 0.22f)
+    path.lineTo(right - width * 0.10f, bottom)
+    path.close()
     drawPath(
         path = path,
         color = color,
@@ -1443,16 +1713,96 @@ private fun DrawScope.drawTriangle(
     p2: Offset,
     p3: Offset,
     color: Color,
-    seamColor: Color
+    seamColor: Color,
+    path: Path
 ) {
-    val path = Path().apply {
-        moveTo(p1.x, p1.y)
-        lineTo(p2.x, p2.y)
-        lineTo(p3.x, p3.y)
-        close()
-    }
+    path.reset()
+    path.moveTo(p1.x, p1.y)
+    path.lineTo(p2.x, p2.y)
+    path.lineTo(p3.x, p3.y)
+    path.close()
     drawPath(path = path, color = color)
     drawPath(path = path, color = seamColor.copy(alpha = 0.35f), style = Stroke(width = 1.dp.toPx()))
+}
+
+private fun DrawScope.drawMoveLightTrail(
+    trailPoints: ArrayDeque<Offset>,
+    cell: Float,
+    color: Color,
+    scratch: BoardDrawScratch
+) {
+    val count = trailPoints.size
+    if (count < 2) return
+    val baseRadius = size.width * 0.022f
+    val blurPx = 6.dp.toPx()
+    drawIntoCanvas { canvas ->
+        for (i in 0 until count - 1) {
+            val fraction = (i + 1).toFloat() / count.toFloat()
+            val alpha = fraction * fraction * 0.50f
+            val pt = trailPoints[i]
+            val cx = pt.x * cell
+            val cy = pt.y * cell
+            val r = baseRadius * (0.35f + 0.65f * fraction)
+            val paint = scratch.prepareGlowFillPaint(color.copy(alpha = alpha), blurPx)
+            canvas.nativeCanvas.drawCircle(cx, cy, r, paint)
+        }
+    }
+    // Crisp bright inner core segments tapering toward the moving token
+    for (i in 0 until count - 1) {
+        val p1 = trailPoints[i]
+        val p2 = trailPoints[i + 1]
+        val fraction = (i + 1).toFloat() / count.toFloat()
+        drawLine(
+            color = lerp(color, Color.White, 0.35f).copy(alpha = fraction * 0.42f),
+            start = Offset(p1.x * cell, p1.y * cell),
+            end = Offset(p2.x * cell, p2.y * cell),
+            strokeWidth = (baseRadius * 0.72f * fraction).coerceAtLeast(1.5f),
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+private fun DrawScope.drawFlyingCometStreak(
+    trailPoints: ArrayDeque<Offset>,
+    cell: Float,
+    color: Color,
+    scratch: BoardDrawScratch
+) {
+    val count = trailPoints.size
+    if (count < 2) return
+    val baseStroke = size.width * 0.024f
+    val blurPx = 5.dp.toPx()
+    drawIntoCanvas { canvas ->
+        for (i in 0 until count - 1) {
+            val p1 = trailPoints[i]
+            val p2 = trailPoints[i + 1]
+            val fraction = (i + 1).toFloat() / count.toFloat()
+            val paint = scratch.prepareGlowStrokePaint(
+                color = color.copy(alpha = fraction * 0.60f),
+                strokeWidthPx = (baseStroke * fraction).coerceAtLeast(2f),
+                blurPx = blurPx
+            )
+            canvas.nativeCanvas.drawLine(
+                p1.x * cell,
+                p1.y * cell,
+                p2.x * cell,
+                p2.y * cell,
+                paint
+            )
+        }
+    }
+    for (i in 0 until count - 1) {
+        val p1 = trailPoints[i]
+        val p2 = trailPoints[i + 1]
+        val fraction = (i + 1).toFloat() / count.toFloat()
+        drawLine(
+            color = Color.White.copy(alpha = fraction * 0.65f),
+            start = Offset(p1.x * cell, p1.y * cell),
+            end = Offset(p2.x * cell, p2.y * cell),
+            strokeWidth = (baseStroke * 0.38f * fraction).coerceAtLeast(1.2f),
+            cap = StrokeCap.Round
+        )
+    }
 }
 
 private fun DrawScope.drawThemedToken(
@@ -1460,8 +1810,12 @@ private fun DrawScope.drawThemedToken(
     cell: Float,
     hopScale: Float,
     highlightPulse: Float,
+    activeTurnGlowPulse: Float,
+    boardDepthEnabled: Boolean,
+    tokenGlowEnabled: Boolean,
     textMeasurer: TextMeasurer,
-    theme: LudoTheme
+    theme: LudoTheme,
+    scratch: BoardDrawScratch
 ) {
     val playerColor = theme.playerColor(token.ref.color)
     val alphaFactor = if (token.isDimmed) 0.44f else 1f
@@ -1522,29 +1876,81 @@ private fun DrawScope.drawThemedToken(
         )
     }
 
-    // Ground shadow: normal y=+2dp 25% black; selected y=+7dp blur 8dp 35% black
-    if (token.isSelected) {
-        val shadowOffsetY = 7.dp.toPx()
-        val blurPx = 8.dp.toPx()
+    // Ground shadow: soft blurred drop shadow when Board Depth enabled; crisp simpler shadow when OFF
+    if (boardDepthEnabled) {
+        val extraHopLift = ((hopScale - 1f).coerceAtLeast(0f)) * 10.dp.toPx()
+        val shadowOffsetY = when {
+            token.isSelected -> 7.dp.toPx()
+            token.isAnimating -> 4.dp.toPx() + extraHopLift
+            else -> 3.dp.toPx()
+        }
+        val blurPx = when {
+            token.isSelected -> 8.dp.toPx()
+            token.isAnimating -> 6.dp.toPx()
+            else -> 4.5.dp.toPx()
+        }
+        val shadowAlpha = when {
+            token.isSelected -> 0.34f
+            token.isAnimating -> 0.28f
+            else -> 0.26f
+        } * alphaFactor
         drawIntoCanvas { canvas ->
-            val paint = Paint().asFrameworkPaint().apply {
-                isAntiAlias = true
-                color = Color.Black.copy(alpha = 0.35f * alphaFactor).toArgb()
-                maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
-            }
+            val paint = scratch.prepareShadowPaint(
+                color = Color.Black.copy(alpha = shadowAlpha),
+                blurPx = blurPx
+            )
             canvas.nativeCanvas.drawCircle(
                 groundCenter.x,
                 groundCenter.y + shadowOffsetY,
-                radius * 0.92f,
+                radius * (if (token.isSelected || token.isAnimating) 0.90f else 0.96f),
                 paint
             )
         }
+    } else if (token.isSelected) {
+        drawCircle(
+            color = Color.Black.copy(alpha = 0.30f * alphaFactor),
+            radius = radius * 0.92f,
+            center = Offset(groundCenter.x, groundCenter.y + 5.dp.toPx())
+        )
     } else {
         drawCircle(
-            color = Color.Black.copy(alpha = 0.25f * alphaFactor),
+            color = Color.Black.copy(alpha = 0.22f * alphaFactor),
             radius = radius * 0.96f,
             center = Offset(groundCenter.x, groundCenter.y + 2.dp.toPx())
         )
+    }
+
+    // Neon token glow outline in player color; active player's tokens gently pulse
+    if (tokenGlowEnabled && !token.isDimmed) {
+        val isPulsingTurnToken = token.isActivePlayersToken
+        val glowAlpha = if (isPulsingTurnToken) {
+            0.42f + activeTurnGlowPulse * 0.38f
+        } else {
+            0.34f
+        }
+        val glowStroke = if (isPulsingTurnToken) {
+            (2.8.dp.toPx() + activeTurnGlowPulse * 1.4.dp.toPx())
+        } else {
+            2.2.dp.toPx()
+        }
+        val glowBlur = if (isPulsingTurnToken) {
+            (6.dp.toPx() + activeTurnGlowPulse * 3.dp.toPx())
+        } else {
+            5.dp.toPx()
+        }
+        drawIntoCanvas { canvas ->
+            val paint = scratch.prepareGlowStrokePaint(
+                color = playerColor.copy(alpha = glowAlpha),
+                strokeWidthPx = glowStroke,
+                blurPx = glowBlur
+            )
+            canvas.nativeCanvas.drawCircle(
+                center.x,
+                center.y,
+                radius * (if (isPulsingTurnToken) 1.07f + activeTurnGlowPulse * 0.05f else 1.05f),
+                paint
+            )
+        }
     }
 
     // Master Joint Token twin rim
@@ -1565,6 +1971,14 @@ private fun DrawScope.drawThemedToken(
         radius = radius,
         center = center
     )
+    if (boardDepthEnabled) {
+        // Soft top-left specular highlight on token disc for 3D tactile depth
+        drawCircle(
+            color = Color.White.copy(alpha = 0.24f * alphaFactor),
+            radius = radius * 0.56f,
+            center = Offset(center.x - radius * 0.20f, center.y - radius * 0.22f)
+        )
+    }
     val edgeWidth = 2.5.dp.toPx()
     drawCircle(
         color = theme.tokenEdge.copy(alpha = alphaFactor),
@@ -1608,12 +2022,12 @@ private fun DrawScope.drawThemedToken(
         val triW = 10.dp.toPx()
         val triH = 7.dp.toPx()
         val arrowTipY = center.y - radius - 4.dp.toPx() - highlightPulse * 3.dp.toPx()
-        val arrowPath = Path().apply {
-            moveTo(center.x, arrowTipY)
-            lineTo(center.x - triW / 2f, arrowTipY - triH)
-            lineTo(center.x + triW / 2f, arrowTipY - triH)
-            close()
-        }
+        val arrowPath = scratch.path1
+        arrowPath.reset()
+        arrowPath.moveTo(center.x, arrowTipY)
+        arrowPath.lineTo(center.x - triW / 2f, arrowTipY - triH)
+        arrowPath.lineTo(center.x + triW / 2f, arrowTipY - triH)
+        arrowPath.close()
         drawPath(path = arrowPath, color = playerColor)
     }
 
@@ -1681,9 +2095,11 @@ private fun DrawScope.drawThemedToken(
 private fun DrawScope.drawGhostDestinationMarker(
     ghost: GhostDestinationState,
     cell: Float,
+    boardQuarterTurns: Int,
     theme: LudoTheme
 ) {
-    val center = Offset(ghost.col * cell, ghost.row * cell)
+    val (viewR, viewC) = LudoBoardGeometry.toViewPosition(ghost.row, ghost.col, boardQuarterTurns)
+    val center = Offset(viewC * cell, viewR * cell)
     // Ghost landing marker: dashed 2.5dp ring in theme.blue, 9.5% of board size diameter, 13% fill
     val radius = size.width * 0.0475f
     val strokePx = 2.5.dp.toPx()
@@ -1766,17 +2182,31 @@ private fun DrawScope.drawStackCountBadge(
 private fun DrawScope.drawFlyingCapturedToken(
     flying: FlyingCapturedToken,
     cell: Float,
-    theme: LudoTheme
+    boardQuarterTurns: Int,
+    theme: LudoTheme,
+    boardDepthEnabled: Boolean,
+    scratch: BoardDrawScratch
 ) {
     val playerColor = theme.playerColor(flying.color)
-    val center = Offset(flying.col * cell, flying.row * cell)
+    val (viewR, viewC) = LudoBoardGeometry.toViewPosition(flying.row, flying.col, boardQuarterTurns)
+    val center = Offset(viewC * cell, viewR * cell)
     val radius = size.width * 0.028f * flying.scale
 
-    drawCircle(
-        color = Color.Black.copy(alpha = 0.20f),
-        radius = radius * 0.85f,
-        center = Offset(center.x, center.y + 4.dp.toPx())
-    )
+    if (boardDepthEnabled) {
+        drawIntoCanvas { canvas ->
+            val paint = scratch.prepareShadowPaint(
+                color = Color.Black.copy(alpha = 0.24f),
+                blurPx = 6.dp.toPx()
+            )
+            canvas.nativeCanvas.drawCircle(center.x, center.y + 6.dp.toPx(), radius * 0.85f, paint)
+        }
+    } else {
+        drawCircle(
+            color = Color.Black.copy(alpha = 0.20f),
+            radius = radius * 0.85f,
+            center = Offset(center.x, center.y + 4.dp.toPx())
+        )
+    }
     drawCircle(color = playerColor, radius = radius, center = center)
     drawCircle(
         color = theme.tokenEdge,
@@ -1797,9 +2227,10 @@ private fun DrawScope.drawStar(
     innerRadius: Float,
     color: Color,
     outlined: Boolean,
-    strokeWidth: Float = 2f
+    strokeWidth: Float = 2f,
+    path: Path
 ) {
-    val path = Path()
+    path.reset()
     val points = 5
     for (i in 0 until points * 2) {
         val r = if (i % 2 == 0) outerRadius else innerRadius
@@ -1823,38 +2254,82 @@ private fun DrawScope.drawStar(
 private fun DrawScope.drawCaptureBurst(
     center: Offset,
     cell: Float,
-    color: Color,
-    sparkColor: Color,
-    progress: Float
+    capturerColor: Color,
+    victimColor: Color,
+    sparkAccent: Color,
+    progress: Float,
+    scratch: BoardDrawScratch
 ) {
     val alpha = (1f - progress).coerceIn(0f, 1f)
-    if (progress < 0.38f) {
-        val flashAlpha = (1f - progress / 0.38f) * 0.85f
+    val eased = 1f - (1f - progress) * (1f - progress)
+
+    // Bright impact flash
+    if (progress < 0.40f) {
+        val flashAlpha = (1f - progress / 0.40f) * 0.90f
         drawCircle(
             color = Color.White.copy(alpha = flashAlpha),
-            radius = cell * (0.48f + progress * 0.8f),
+            radius = cell * (0.55f + eased * 0.95f),
             center = center
         )
     }
-    val maxRadius = cell * 1.45f * progress + cell * 0.3f
-    drawCircle(
-        color = color.copy(alpha = alpha * 0.65f),
-        radius = maxRadius,
-        center = center,
-        style = Stroke(width = cell * 0.20f * alpha)
-    )
-    for (i in 0 until 8) {
-        val angle = (i * PI / 4.0)
-        val dist = maxRadius * 0.9f
-        val end = Offset(
-            center.x + (cos(angle) * dist).toFloat(),
-            center.y + (sin(angle) * dist).toFloat()
+
+    // Outer glowing shockwave ring in the capturing player's color
+    val outerRadius = cell * 1.95f * eased + cell * 0.35f
+    drawIntoCanvas { canvas ->
+        val glowRingPaint = scratch.prepareGlowStrokePaint(
+            color = capturerColor.copy(alpha = alpha * 0.65f),
+            strokeWidthPx = (cell * 0.24f * alpha).coerceAtLeast(1.5f),
+            blurPx = 6.dp.toPx()
         )
+        canvas.nativeCanvas.drawCircle(center.x, center.y, outerRadius, glowRingPaint)
+    }
+    drawCircle(
+        color = capturerColor.copy(alpha = alpha * 0.85f),
+        radius = outerRadius,
+        center = center,
+        style = Stroke(width = (cell * 0.14f * alpha).coerceAtLeast(1f))
+    )
+
+    // Secondary inner shockwave ring
+    val innerRadius = cell * 1.15f * eased + cell * 0.22f
+    drawCircle(
+        color = victimColor.copy(alpha = alpha * 0.55f),
+        radius = innerRadius,
+        center = center,
+        style = Stroke(width = (cell * 0.10f * alpha).coerceAtLeast(1f))
+    )
+
+    // 20 capped radial sparks in the capturing player's color (zero allocations)
+    val maxDist = cell * 2.15f
+    val baseSparkStroke = (cell * 0.13f * alpha).coerceAtLeast(1.6f)
+    val baseDotRadius = (cell * 0.085f * alpha).coerceAtLeast(1.2f)
+    for (spark in BoardDrawScratch.CAPTURE_SPARKS) {
+        val headDist = maxDist * spark.speedScale * eased
+        val tailDist = (headDist - maxDist * spark.tailLengthScale * (1f - progress * 0.45f)).coerceAtLeast(0f)
+        val start = Offset(
+            center.x + spark.dirX * tailDist,
+            center.y + spark.dirY * tailDist
+        )
+        val end = Offset(
+            center.x + spark.dirX * headDist,
+            center.y + spark.dirY * headDist
+        )
+        val sparkColor = if (spark.isSecondaryAccent) {
+            lerp(capturerColor, sparkAccent, 0.55f)
+        } else {
+            capturerColor
+        }
         drawLine(
             color = sparkColor.copy(alpha = alpha),
-            start = center,
+            start = start,
             end = end,
-            strokeWidth = 5f * alpha
+            strokeWidth = baseSparkStroke,
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = lerp(sparkColor, Color.White, 0.55f).copy(alpha = alpha),
+            radius = baseDotRadius * spark.dotScale,
+            center = end
         )
     }
 }

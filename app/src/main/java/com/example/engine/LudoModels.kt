@@ -89,8 +89,8 @@ enum class TurnTimerOption(
 }
 
 /**
- * All 9 game modes in Ludo for M v2.1:
- * - 6 Main Modes: Classic, Blockades, Master, Quick, Arrow, Magic
+ * All 9 game modes in Ludo for M:
+ * - 6 Main Modes: Classic, Blockades, Quick, Arrow, Magic, Bomber
  * - 3 Extra Modes: Timed, Chaos, Elimination
  */
 enum class GameModeId(
@@ -112,11 +112,6 @@ enum class GameModeId(
         subtitle = "Pair up your tokens to build walls nobody can pass.",
         isMainMode = true
     ),
-    MASTER(
-        title = "Master",
-        subtitle = "Capture first to unlock home. Merge tokens into Joint Tokens.",
-        isMainMode = true
-    ),
     QUICK(
         title = "Quick",
         subtitle = "Start with a token out. First token home wins.",
@@ -130,6 +125,11 @@ enum class GameModeId(
     MAGIC(
         title = "Magic",
         subtitle = "Grab Rockets, Golden Dice, Shields and Bombs.",
+        isMainMode = true
+    ),
+    BOMBER(
+        title = "Bomber",
+        subtitle = "Classic race loaded with every trick & power-up: Magic items, Arrows, Blockades, Joint Tokens & Chaos!",
         isMainMode = true
     ),
 
@@ -168,6 +168,7 @@ enum class GameModeId(
                 "POWER_UP" -> MAGIC to null
                 "ONE_TOKEN_RACE" -> QUICK to null
                 "TEAMS", "TEAMS_2V2" -> CLASSIC to MatchFormat.TEAMS_2V2
+                "MASTER" -> CLASSIC to null
                 else -> CLASSIC to null
             }
         }

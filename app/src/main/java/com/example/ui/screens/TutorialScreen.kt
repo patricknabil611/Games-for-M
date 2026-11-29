@@ -182,6 +182,7 @@ fun TutorialScreen(
     var confettiKey by remember { mutableIntStateOf(0) }
 
     val scope = rememberCoroutineScope()
+    val graphics = com.example.data.LocalGraphicsConfig.current
 
     fun triggerInteractiveRoll(targetValue: Int, onLanded: () -> Unit) {
         if (isRolling) return
@@ -189,7 +190,7 @@ fun TutorialScreen(
             isRolling = true
             diceVal = targetValue
             rollTrigger += 1
-            delay(DiceCube3DEngine.ROLL_DURATION_MS.toLong() + 30L)
+            delay(DiceCube3DEngine.scaledRollDurationMs(graphics.speedMultiplier).toLong() + 30L)
             isRolling = false
             onLanded()
         }

@@ -30,11 +30,11 @@ import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Whatshot
-import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -155,9 +155,6 @@ fun ModeSelectionScreen(
                                     onInfoClick = { rulesSheetMode = mode },
                                     modifier = Modifier.weight(1f)
                                 )
-                            }
-                            if (rowModes.size == 1) {
-                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
@@ -522,10 +519,10 @@ private fun ExtraModeCompactCard(
 fun modeIcon(mode: GameModeId): ImageVector = when (mode) {
     GameModeId.CLASSIC -> Icons.Filled.Casino
     GameModeId.BLOCKADES -> Icons.Filled.Shield
-    GameModeId.MASTER -> Icons.Filled.WorkspacePremium
     GameModeId.QUICK -> Icons.Filled.Bolt
     GameModeId.ARROW -> Icons.Filled.FastForward
     GameModeId.MAGIC -> Icons.Filled.AutoAwesome
+    GameModeId.BOMBER -> Icons.Filled.LocalFireDepartment
     GameModeId.TIMED -> Icons.Filled.Timer
     GameModeId.CHAOS -> Icons.Filled.Whatshot
     GameModeId.ELIMINATION -> Icons.Filled.Gavel

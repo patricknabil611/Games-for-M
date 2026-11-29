@@ -64,10 +64,15 @@ class LudoModesEngineTest {
     }
 
     @Test
-    fun `master mode locks home until first capture and merges same-square tokens into Joint Tokens`() {
-        val rules = RuleSetRegistry.forMode(GameModeId.MASTER, MatchFormat.ONE_VS_ONE)
+    fun `joint tokens merge on same square and locked-home rule unlocks after first capture`() {
+        val rules = ComposedRuleSet(
+            modeId = GameModeId.CLASSIC,
+            matchFormat = MatchFormat.ONE_VS_ONE,
+            jointTokensEnabled = true,
+            requiresCaptureBeforeHomeColumn = true
+        )
         val engine = LudoEngine(rules)
-        val base = engine.createGame(twoPlayers(), GameModeId.MASTER, MatchFormat.ONE_VS_ONE)
+        val base = engine.createGame(twoPlayers(), GameModeId.CLASSIC, MatchFormat.ONE_VS_ONE)
 
         // 1. Locked home column: Red token 0 at progress 49, hasCapturedOpponent = false -> circles outer track!
         val stateBeforeCapture = base.copy(
