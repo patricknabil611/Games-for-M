@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Ludo for M"
+rootProject.name = "Games for M"
 
 include(":app")

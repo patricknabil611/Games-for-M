@@ -1,6 +1,6 @@
 {
-  "name": "Ludo for M",
-  "description": "Playful multiplayer Ludo board game with pass-and-play, 3D animated dice, sound effects, and classic Ludo rules.",
+  "name": "Games for M",
+  "description": "Night Arcade board games hub featuring multiplayer Ludo and full Chess (pass-and-play, bots, themes, clocks, online, leaderboard).",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

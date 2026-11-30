@@ -204,7 +204,7 @@ fun OnlineLobbyScreen(
                         CartoonButton(
                             text = stringResource(R.string.online_share_code),
                             onClick = {
-                                val shareText = "Join my ${room.mode.title} match in Ludo for M! Room code: ${room.roomCode}"
+                                val shareText = "Join my ${room.mode.title} match in Games for M! Room code: ${room.roomCode}"
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, shareText)

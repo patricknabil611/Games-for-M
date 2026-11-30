@@ -29,11 +29,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.audio.LudoHapticsManager
 import com.example.audio.SoundManager
 import com.example.data.FrameRateOption
+import com.example.data.GameId
+import com.example.data.GraphicsConfig
 import com.example.data.LocalGraphicsConfig
 import com.example.data.MatchHistoryRepository
 import com.example.data.SavedGameRepository
@@ -56,7 +59,9 @@ import com.example.ui.online.OnlineAuthViewModel
 import com.example.ui.online.OnlineGameViewModel
 import com.example.ui.online.OnlineHubViewModel
 import com.example.ui.online.StatsHistoryViewModel
+import com.example.ui.screens.ChessHomeScreen
 import com.example.ui.screens.GameBoardScreen
+import com.example.ui.screens.GamePickerScreen
 import com.example.ui.screens.GameSetupScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LeaderboardScreen
@@ -71,13 +76,37 @@ import com.example.ui.screens.TutorialScreen
 import com.example.ui.screens.WinnerScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.theme.LudoForMTheme
+import com.example.ui.theme.LudoThemeId
 import com.example.ui.theme.toLudoTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
+import com.example.chess.data.ChessSettingsRepository
+import com.example.chess.data.ChessSettingsViewModel
+import com.example.chess.online.ChessLeaderboardRepository
+import com.example.chess.online.ChessOnlineRepository
+import com.example.chess.ui.ChessLocalGameScreen
+import com.example.chess.ui.ChessLocalMode
+import com.example.chess.ui.ChessLocalViewModel
+import com.example.chess.ui.ChessOnlineGameScreen
+import com.example.chess.ui.ChessOnlineGameViewModel
+import com.example.chess.ui.ChessOnlineHubScreen
+import com.example.chess.ui.ChessOnlineHubViewModel
+import com.example.chess.ui.ChessOnlineLobbyScreen
+import com.example.chess.ui.ChessSettingsScreen
+import com.example.ui.online.LeaderboardGameTab
+
 object LudoRoutes {
     const val SPLASH = "splash"
+    const val GAME_PICKER = "game_picker"
+    const val CHESS_HOME = "chess_home"
+    const val CHESS_GAME = "chess_game"
+    const val CHESS_SETTINGS = "chess_settings"
+    const val CHESS_ONLINE_HUB = "chess_online_hub"
+    const val CHESS_ONLINE_LOBBY = "chess_online_lobby/{roomCode}"
+    const val CHESS_ONLINE_GAME = "chess_online_game/{roomCode}"
+    const val PICKER_AUTH = "picker_auth"
     const val HOME = "home"
     const val MODES = "modes"
     const val SETUP = "setup"
@@ -92,9 +121,18 @@ object LudoRoutes {
     const val ONLINE_LOBBY = "online_lobby/{roomCode}"
     const val ONLINE_GAME = "online_game/{roomCode}"
     const val LEADERBOARD = "leaderboard"
+    const val LEADERBOARD_CHESS = "leaderboard_chess"
 
     fun onlineLobby(roomCode: String) = "online_lobby/${roomCode.trim().uppercase()}"
     fun onlineGame(roomCode: String) = "online_game/${roomCode.trim().uppercase()}"
+    fun chessOnlineLobby(roomCode: String) = "chess_online_lobby/${roomCode.trim().uppercase()}"
+    fun chessOnlineGame(roomCode: String) = "chess_online_game/${roomCode.trim().uppercase()}"
+
+    fun isChessRoute(route: String?): Boolean =
+        route != null && (route.startsWith("chess_") || route == LEADERBOARD_CHESS)
+
+    fun isHubRoute(route: String?): Boolean =
+        route == null || route == SPLASH || route == GAME_PICKER || route == PICKER_AUTH
 }
 
 class MainActivity : ComponentActivity() {
@@ -147,13 +185,24 @@ class MainActivity : ComponentActivity() {
             val settingsRepository = remember { preloadedSettingsRepo }
             val savedGameRepository = remember { SavedGameRepository(context) }
             val matchHistoryRepository = remember { MatchHistoryRepository(context) }
-            val soundManager = remember { SoundManager(context) }
-            val hapticsManager = remember { LudoHapticsManager(context) }
+            val ludoSoundManager = remember { SoundManager(context) }
+            val ludoHapticsManager = remember { LudoHapticsManager(context) }
+            val chessSoundManager = remember { SoundManager(context) }
+            val chessHapticsManager = remember { LudoHapticsManager(context) }
 
             val authManager = remember { AuthManager(context) }
             val guestRepo = remember { GuestProfileRepository(context) }
             val profileRepo = remember { OnlineProfileAndLeaderboardRepository(context) }
             val roomRepo = remember { OnlineRoomRepository(context) }
+            val chessSettingsRepo = remember {
+                ChessSettingsRepository(
+                    context = context,
+                    defaultMaxRefreshRateHz = displayCapabilities.maxRefreshRateHz,
+                    defaultSupportedFixedHz = displayCapabilities.supportedFixedHz
+                )
+            }
+            val chessOnlineRepo = remember { ChessOnlineRepository(context) }
+            val chessLeaderboardRepo = remember { ChessLeaderboardRepository(context) }
 
             val crashLogger: (Throwable, String) -> Unit = remember(context) {
                 { throwable, source ->
@@ -176,13 +225,25 @@ class MainActivity : ComponentActivity() {
                 )
             )
             val gameViewModel: GameViewModel = viewModel(
-                factory = GameViewModel.Factory(soundManager, hapticsManager, savedGameRepository, crashLogger)
+                factory = GameViewModel.Factory(
+                    ludoSoundManager,
+                    ludoHapticsManager,
+                    savedGameRepository,
+                    crashLogger
+                )
             )
             val authViewModel: OnlineAuthViewModel = viewModel(
                 factory = OnlineAuthViewModel.Factory(authManager, guestRepo, profileRepo)
             )
+            val chessSettingsViewModel: ChessSettingsViewModel = viewModel(
+                factory = ChessSettingsViewModel.Factory(chessSettingsRepo, displayCapabilities)
+            )
+            val chessLocalViewModel: ChessLocalViewModel = viewModel(
+                factory = ChessLocalViewModel.Factory(chessSoundManager, chessHapticsManager)
+            )
 
             val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
+            val chessSettings by chessSettingsViewModel.settings.collectAsStateWithLifecycle()
             val gameUiState by gameViewModel.uiState.collectAsStateWithLifecycle()
             val authState by authViewModel.uiState.collectAsStateWithLifecycle()
             val savedGameSummary by savedGameRepository.savedGameSummaryFlow
@@ -191,10 +252,40 @@ class MainActivity : ComponentActivity() {
             var selectedMode by remember { mutableStateOf(GameModeId.CLASSIC) }
             var selectedFormat by remember { mutableStateOf(MatchFormat.FOUR_PLAYERS) }
             var selectedTimer by remember { mutableStateOf(TurnTimerOption.FIFTEEN) }
-            val graphicsConfig = remember(settings) { settings.toGraphicsConfig() }
 
-            LudoForMTheme(themeId = settings.themeId) {
-                CompositionLocalProvider(LocalGraphicsConfig provides graphicsConfig) {
+            var attemptedOnlineAutoReconnect by rememberSaveable { mutableStateOf(false) }
+            val navController = rememberNavController()
+            val navBackStackEntry by navController.currentBackStackEntryAsState()
+            val currentRoute = navBackStackEntry?.destination?.route
+            val isChessRoute = LudoRoutes.isChessRoute(currentRoute)
+            val isHubRoute = LudoRoutes.isHubRoute(currentRoute)
+
+            val ludoGraphicsConfig = remember(settings) { settings.toGraphicsConfig() }
+            val chessGraphicsConfig = remember(chessSettings) { chessSettings.toGraphicsConfig() }
+            val hubGraphicsConfig = remember { GraphicsConfig() }
+
+            val activeThemeId = if (isChessRoute || isHubRoute) LudoThemeId.DEFAULT else settings.themeId
+            val activeGraphicsConfig = when {
+                isChessRoute -> chessGraphicsConfig
+                isHubRoute -> hubGraphicsConfig
+                else -> ludoGraphicsConfig
+            }
+            val activeFrameRate = remember(isChessRoute, isHubRoute, settings, chessSettings, displayCapabilities) {
+                when {
+                    isChessRoute -> chessSettings.effectiveFrameRate(
+                        supportedOptions = displayCapabilities.supportedOptions,
+                        maxSupportedHz = displayCapabilities.maxRefreshRateHz
+                    )
+                    isHubRoute -> displayCapabilities.defaultFrameRate
+                    else -> settings.effectiveFrameRate(
+                        supportedOptions = displayCapabilities.supportedOptions,
+                        maxSupportedHz = displayCapabilities.maxRefreshRateHz
+                    )
+                }
+            }
+
+            LudoForMTheme(themeId = activeThemeId) {
+                CompositionLocalProvider(LocalGraphicsConfig provides activeGraphicsConfig) {
                 pendingCrashLog?.let { crashText ->
                     CrashLogDialog(
                         crashLogText = crashText,
@@ -209,31 +300,42 @@ class MainActivity : ComponentActivity() {
                     authViewModel.attemptAutoSignInOnce(activity)
                 }
 
+                // Ludo-only settings effects
                 LaunchedEffect(settings) {
-                    soundManager.updateSettings(
+                    ludoSoundManager.updateSettings(
                         soundEffects = settings.soundEffectsEnabled,
                         soundEffectsVolume = settings.soundEffectsVolume
                     )
-                    hapticsManager.updateEnabled(settings.vibrationEnabled)
+                    ludoHapticsManager.updateEnabled(settings.vibrationEnabled)
                     gameViewModel.updateAnimationSpeedMultiplier(settings.animationSpeed.durationMultiplier)
-                    val effectiveRate = settings.effectiveFrameRate(
-                        supportedOptions = displayCapabilities.supportedOptions,
-                        maxSupportedHz = displayCapabilities.maxRefreshRateHz
-                    )
-                    currentFrameRateOption = effectiveRate
-                    DisplayRefreshRateHelper.applyFrameRate(activity, effectiveRate)
                 }
 
-                var attemptedOnlineAutoReconnect by rememberSaveable { mutableStateOf(false) }
-                val navController = rememberNavController()
+                // Chess-only settings effects
+                LaunchedEffect(chessSettings) {
+                    chessSoundManager.updateSettings(
+                        soundEffects = chessSettings.soundEffectsEnabled,
+                        soundEffectsVolume = chessSettings.soundEffectsVolume
+                    )
+                    chessHapticsManager.updateEnabled(chessSettings.vibrationEnabled)
+                }
+
+                // Apply the active game's refresh rate without cross-game bleed
+                LaunchedEffect(activeFrameRate) {
+                    currentFrameRateOption = activeFrameRate
+                    DisplayRefreshRateHelper.applyFrameRate(activity, activeFrameRate)
+                }
 
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner, navController) {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
-                            Lifecycle.Event.ON_RESUME -> soundManager.setForeground(true)
+                            Lifecycle.Event.ON_RESUME -> {
+                                ludoSoundManager.setForeground(true)
+                                chessSoundManager.setForeground(true)
+                            }
                             Lifecycle.Event.ON_PAUSE -> {
-                                soundManager.setForeground(false)
+                                ludoSoundManager.setForeground(false)
+                                chessSoundManager.setForeground(false)
                                 if (navController.currentBackStackEntry?.destination?.route == LudoRoutes.GAME) {
                                     gameViewModel.saveCurrentProgressIfActive()
                                 }
@@ -244,7 +346,8 @@ class MainActivity : ComponentActivity() {
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose {
                         lifecycleOwner.lifecycle.removeObserver(observer)
-                        soundManager.release()
+                        ludoSoundManager.release()
+                        chessSoundManager.release()
                     }
                 }
 
@@ -285,16 +388,261 @@ class MainActivity : ComponentActivity() {
                     ) {
                         SplashScreen(
                             onSplashFinished = {
-                                val nextRoute = if (settings.isLoaded && !settings.hasSeenTutorial) {
-                                    LudoRoutes.TUTORIAL_FIRST_LAUNCH
-                                } else {
-                                    LudoRoutes.HOME
-                                }
-                                navController.navigate(nextRoute) {
+                                navController.navigate(LudoRoutes.GAME_PICKER) {
                                     popUpTo(LudoRoutes.SPLASH) { inclusive = true }
                                 }
                             }
                         )
+                    }
+
+                    composable(
+                        route = LudoRoutes.GAME_PICKER,
+                        enterTransition = { fadeIn(tween(220)) },
+                        exitTransition = { fadeOut(tween(180)) }
+                    ) {
+                        GamePickerScreen(
+                            authState = authState,
+                            lastPlayedGame = settings.lastPlayedGame,
+                            onSelectLudo = {
+                                settingsViewModel.setLastPlayedGame(GameId.LUDO)
+                                navController.navigate(LudoRoutes.HOME)
+                            },
+                            onSelectChess = {
+                                settingsViewModel.setLastPlayedGame(GameId.CHESS)
+                                navController.navigate(LudoRoutes.CHESS_HOME)
+                            },
+                            onAccountClick = {
+                                if (authState.isSignedInWithGoogle) {
+                                    navController.navigate(LudoRoutes.STATS)
+                                } else {
+                                    navController.navigate(LudoRoutes.PICKER_AUTH)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(LudoRoutes.PICKER_AUTH) {
+                        val user = authState.firebaseUser
+                        LaunchedEffect(user?.uid) {
+                            if (user != null) {
+                                navController.popBackStack()
+                            }
+                        }
+                        OnlineAuthScreen(
+                            authState = authState,
+                            onGoogleSignIn = { act -> authViewModel.signInWithGoogle(act) },
+                            onContinueAsGuest = { nickname ->
+                                authViewModel.continueAsGuest(nickname) {
+                                    navController.popBackStack()
+                                }
+                            },
+                            onBackClick = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(LudoRoutes.CHESS_HOME) {
+                        ChessHomeScreen(
+                            chessSettings = chessSettings,
+                            onToggleAutoFlip = chessSettingsViewModel::setAutoFlipPassAndPlay,
+                            onStartPassAndPlay = { timeControl ->
+                                chessLocalViewModel.startNewMatch(
+                                    mode = ChessLocalMode.PASS_AND_PLAY,
+                                    timeControl = timeControl
+                                )
+                                navController.navigate(LudoRoutes.CHESS_GAME)
+                            },
+                            onStartVsBot = { difficulty, sideChoice, timeControl ->
+                                chessLocalViewModel.startNewMatch(
+                                    mode = ChessLocalMode.VS_BOT,
+                                    timeControl = timeControl,
+                                    botDifficulty = difficulty,
+                                    sideChoice = sideChoice
+                                )
+                                navController.navigate(LudoRoutes.CHESS_GAME)
+                            },
+                            onOpenOnlineChess = {
+                                navController.navigate(LudoRoutes.CHESS_ONLINE_HUB)
+                            },
+                            onOpenChessSettings = {
+                                navController.navigate(LudoRoutes.CHESS_SETTINGS)
+                            },
+                            onOpenChessLeaderboard = {
+                                navController.navigate(LudoRoutes.LEADERBOARD_CHESS)
+                            },
+                            onSwitchGameClick = {
+                                if (!navController.popBackStack(LudoRoutes.GAME_PICKER, inclusive = false)) {
+                                    navController.navigate(LudoRoutes.GAME_PICKER) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    composable(LudoRoutes.CHESS_GAME) {
+                        ChessLocalGameScreen(
+                            viewModel = chessLocalViewModel,
+                            chessSettings = chessSettings,
+                            onToggleAutoFlip = chessSettingsViewModel::setAutoFlipPassAndPlay,
+                            onOpenChessSettings = { navController.navigate(LudoRoutes.CHESS_SETTINGS) },
+                            onBackToMenu = {
+                                chessLocalViewModel.stopMatch()
+                                navController.popBackStack()
+                            }
+                        )
+                    }
+
+                    composable(LudoRoutes.CHESS_SETTINGS) {
+                        ChessSettingsScreen(
+                            viewModel = chessSettingsViewModel,
+                            onSoundEffectsVolumeLiveChange = { vol ->
+                                chessSoundManager.updateSettings(
+                                    soundEffects = vol > 0f,
+                                    soundEffectsVolume = vol
+                                )
+                            },
+                            onSoundEffectsVolumeCommit = { vol ->
+                                chessSoundManager.updateSettings(
+                                    soundEffects = vol > 0f,
+                                    soundEffectsVolume = vol
+                                )
+                                chessSettingsViewModel.setSoundEffectsVolume(vol)
+                                if (vol > 0f) {
+                                    chessSoundManager.playTokenMove()
+                                }
+                            },
+                            onBackClick = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(LudoRoutes.CHESS_ONLINE_HUB) {
+                        val currentUser = authState.firebaseUser
+                        if (currentUser == null) {
+                            OnlineAuthScreen(
+                                authState = authState,
+                                subtitleOverride = "Sign in with Google to play Online Chess, match with friends, and climb the Chess Leaderboard.",
+                                onGoogleSignIn = { act -> authViewModel.signInWithGoogle(act) },
+                                onContinueAsGuest = { nickname ->
+                                    authViewModel.continueAsGuest(nickname) {
+                                        navController.popBackStack(LudoRoutes.CHESS_HOME, inclusive = false)
+                                    }
+                                },
+                                onBackClick = { navController.popBackStack() }
+                            )
+                        } else {
+                            key(currentUser.uid) {
+                                val chessHubVm: ChessOnlineHubViewModel = viewModel(
+                                    key = "chess_online_hub_${currentUser.uid}",
+                                    factory = ChessOnlineHubViewModel.Factory(currentUser.uid, chessOnlineRepo)
+                                )
+                                ChessOnlineHubScreen(
+                                    viewModel = chessHubVm,
+                                    playerNickname = authState.effectiveNickname,
+                                    playerAvatarId = authState.effectiveAvatarId,
+                                    onOpenLobby = { code ->
+                                        navController.navigate(LudoRoutes.chessOnlineLobby(code))
+                                    },
+                                    onOpenActiveMatch = { code ->
+                                        navController.navigate(LudoRoutes.chessOnlineGame(code))
+                                    },
+                                    onOpenLeaderboard = {
+                                        navController.navigate(LudoRoutes.LEADERBOARD_CHESS)
+                                    },
+                                    onBackClick = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                    }
+
+                    composable(
+                        route = LudoRoutes.CHESS_ONLINE_LOBBY,
+                        arguments = listOf(navArgument("roomCode") { type = NavType.StringType })
+                    ) { backStackEntry ->
+                        val roomCode = backStackEntry.arguments?.getString("roomCode").orEmpty()
+                        val currentUser = authState.firebaseUser
+                        if (currentUser == null) {
+                            OnlineAuthScreen(
+                                authState = authState,
+                                onGoogleSignIn = { act -> authViewModel.signInWithGoogle(act) },
+                                onContinueAsGuest = { nickname ->
+                                    authViewModel.continueAsGuest(nickname) {
+                                        navController.popBackStack(LudoRoutes.CHESS_HOME, inclusive = false)
+                                    }
+                                },
+                                onBackClick = { navController.popBackStack() }
+                            )
+                        } else {
+                            key(currentUser.uid, roomCode) {
+                                val chessGameVm: ChessOnlineGameViewModel = viewModel(
+                                    key = "chess_online_lobby_${currentUser.uid}_$roomCode",
+                                    factory = ChessOnlineGameViewModel.Factory(
+                                        roomCode = roomCode,
+                                        myUid = currentUser.uid,
+                                        myNickname = authState.effectiveNickname,
+                                        myAvatarId = authState.effectiveAvatarId,
+                                        repository = chessOnlineRepo,
+                                        leaderboardRepository = chessLeaderboardRepo,
+                                        soundManager = chessSoundManager,
+                                        hapticsManager = chessHapticsManager
+                                    )
+                                )
+                                ChessOnlineLobbyScreen(
+                                    viewModel = chessGameVm,
+                                    onMatchStarted = { code ->
+                                        navController.navigate(LudoRoutes.chessOnlineGame(code)) {
+                                            popUpTo(LudoRoutes.CHESS_ONLINE_HUB)
+                                        }
+                                    },
+                                    onLeaveLobby = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                    }
+
+                    composable(
+                        route = LudoRoutes.CHESS_ONLINE_GAME,
+                        arguments = listOf(navArgument("roomCode") { type = NavType.StringType })
+                    ) { backStackEntry ->
+                        val roomCode = backStackEntry.arguments?.getString("roomCode").orEmpty()
+                        val currentUser = authState.firebaseUser
+                        if (currentUser == null) {
+                            OnlineAuthScreen(
+                                authState = authState,
+                                onGoogleSignIn = { act -> authViewModel.signInWithGoogle(act) },
+                                onContinueAsGuest = { nickname ->
+                                    authViewModel.continueAsGuest(nickname) {
+                                        navController.popBackStack(LudoRoutes.CHESS_HOME, inclusive = false)
+                                    }
+                                },
+                                onBackClick = { navController.popBackStack() }
+                            )
+                        } else {
+                            key(currentUser.uid, roomCode) {
+                                val chessGameVm: ChessOnlineGameViewModel = viewModel(
+                                    key = "chess_online_game_${currentUser.uid}_$roomCode",
+                                    factory = ChessOnlineGameViewModel.Factory(
+                                        roomCode = roomCode,
+                                        myUid = currentUser.uid,
+                                        myNickname = authState.effectiveNickname,
+                                        myAvatarId = authState.effectiveAvatarId,
+                                        repository = chessOnlineRepo,
+                                        leaderboardRepository = chessLeaderboardRepo,
+                                        soundManager = chessSoundManager,
+                                        hapticsManager = chessHapticsManager
+                                    )
+                                )
+                                ChessOnlineGameScreen(
+                                    viewModel = chessGameVm,
+                                    chessSettings = chessSettings,
+                                    onOpenChessSettings = { navController.navigate(LudoRoutes.CHESS_SETTINGS) },
+                                    onExitMatch = {
+                                        if (!navController.popBackStack(LudoRoutes.CHESS_ONLINE_HUB, inclusive = false)) {
+                                            navController.popBackStack(LudoRoutes.CHESS_HOME, inclusive = false)
+                                        }
+                                    }
+                                )
+                            }
+                        }
                     }
 
                     composable(LudoRoutes.TUTORIAL_FIRST_LAUNCH) {
@@ -360,7 +708,14 @@ class MainActivity : ComponentActivity() {
                                     navController.navigate(LudoRoutes.ONLINE_AUTH)
                                 }
                             },
-                            onSettingsClick = { navController.navigate(LudoRoutes.SETTINGS) }
+                            onSettingsClick = { navController.navigate(LudoRoutes.SETTINGS) },
+                            onSwitchGameClick = {
+                                if (!navController.popBackStack(LudoRoutes.GAME_PICKER, inclusive = false)) {
+                                    navController.navigate(LudoRoutes.GAME_PICKER) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
                         )
                     }
 
@@ -600,8 +955,8 @@ class MainActivity : ComponentActivity() {
                                         myNickname = authState.effectiveNickname,
                                         roomRepo = roomRepo,
                                         profileRepo = profileRepo,
-                                        soundManager = soundManager,
-                                        hapticsManager = hapticsManager,
+                                        soundManager = ludoSoundManager,
+                                        hapticsManager = ludoHapticsManager,
                                         matchHistoryRepo = matchHistoryRepository,
                                         crashLogger = crashLogger
                                     )
@@ -719,11 +1074,18 @@ class MainActivity : ComponentActivity() {
                             key(currentUser.uid) {
                                 val leaderboardVm: LeaderboardViewModel = viewModel(
                                     key = "leaderboard_${currentUser.uid}",
-                                    factory = LeaderboardViewModel.Factory(currentUser.uid, profileRepo)
+                                    factory = LeaderboardViewModel.Factory(
+                                        uid = currentUser.uid,
+                                        repo = profileRepo,
+                                        chessRepo = chessLeaderboardRepo,
+                                        initialGameTab = LeaderboardGameTab.LUDO
+                                    )
                                 )
+                                val selectedGameTab by leaderboardVm.selectedGameTab.collectAsStateWithLifecycle()
                                 val selectedTab by leaderboardVm.selectedTab.collectAsStateWithLifecycle()
                                 val selectedModeFilter by leaderboardVm.selectedMode.collectAsStateWithLifecycle()
                                 val lbState by leaderboardVm.uiState.collectAsStateWithLifecycle()
+                                val chessLbState by leaderboardVm.chessUiState.collectAsStateWithLifecycle()
 
                                 LeaderboardScreen(
                                     selectedTab = selectedTab,
@@ -732,7 +1094,57 @@ class MainActivity : ComponentActivity() {
                                     onSelectTab = leaderboardVm::selectTab,
                                     onBackClick = { navController.popBackStack() },
                                     selectedMode = selectedModeFilter,
-                                    onSelectModeFilter = leaderboardVm::selectModeFilter
+                                    onSelectModeFilter = leaderboardVm::selectModeFilter,
+                                    selectedGameTab = selectedGameTab,
+                                    onSelectGameTab = leaderboardVm::selectGameTab,
+                                    chessUiState = chessLbState
+                                )
+                            }
+                        }
+                    }
+
+                    composable(LudoRoutes.LEADERBOARD_CHESS) {
+                        val currentUser = authState.firebaseUser
+                        if (currentUser == null) {
+                            OnlineAuthScreen(
+                                authState = authState,
+                                subtitleOverride = "Global Leaderboard is exclusively for Google Accounts. Sign in with Google to view Chess and Ludo rankings!",
+                                onGoogleSignIn = { act -> authViewModel.signInWithGoogle(act) },
+                                onContinueAsGuest = { nickname ->
+                                    authViewModel.continueAsGuest(nickname) {
+                                        navController.popBackStack(LudoRoutes.CHESS_HOME, inclusive = false)
+                                    }
+                                },
+                                onBackClick = { navController.popBackStack() }
+                            )
+                        } else {
+                            key(currentUser.uid, "chess") {
+                                val leaderboardVm: LeaderboardViewModel = viewModel(
+                                    key = "leaderboard_chess_${currentUser.uid}",
+                                    factory = LeaderboardViewModel.Factory(
+                                        uid = currentUser.uid,
+                                        repo = profileRepo,
+                                        chessRepo = chessLeaderboardRepo,
+                                        initialGameTab = LeaderboardGameTab.CHESS
+                                    )
+                                )
+                                val selectedGameTab by leaderboardVm.selectedGameTab.collectAsStateWithLifecycle()
+                                val selectedTab by leaderboardVm.selectedTab.collectAsStateWithLifecycle()
+                                val selectedModeFilter by leaderboardVm.selectedMode.collectAsStateWithLifecycle()
+                                val lbState by leaderboardVm.uiState.collectAsStateWithLifecycle()
+                                val chessLbState by leaderboardVm.chessUiState.collectAsStateWithLifecycle()
+
+                                LeaderboardScreen(
+                                    selectedTab = selectedTab,
+                                    uiState = lbState,
+                                    myUid = currentUser.uid,
+                                    onSelectTab = leaderboardVm::selectTab,
+                                    onBackClick = { navController.popBackStack() },
+                                    selectedMode = selectedModeFilter,
+                                    onSelectModeFilter = leaderboardVm::selectModeFilter,
+                                    selectedGameTab = selectedGameTab,
+                                    onSelectGameTab = leaderboardVm::selectGameTab,
+                                    chessUiState = chessLbState
                                 )
                             }
                         }
@@ -886,19 +1298,19 @@ class MainActivity : ComponentActivity() {
                             onToggleShowFps = settingsViewModel::setShowFpsCounter,
                             onToggleSoundEffects = settingsViewModel::setSoundEffects,
                             onSoundEffectsVolumeLiveChange = { vol ->
-                                soundManager.updateSettings(
+                                ludoSoundManager.updateSettings(
                                     soundEffects = vol > 0f,
                                     soundEffectsVolume = vol
                                 )
                             },
                             onSoundEffectsVolumeCommit = { vol ->
-                                soundManager.updateSettings(
+                                ludoSoundManager.updateSettings(
                                     soundEffects = vol > 0f,
                                     soundEffectsVolume = vol
                                 )
                                 settingsViewModel.setSoundEffectsVolume(vol)
                                 if (vol > 0f) {
-                                    soundManager.playTokenMove()
+                                    ludoSoundManager.playTokenMove()
                                 }
                             },
                             onToggleVibration = settingsViewModel::setVibration,

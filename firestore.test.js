@@ -467,3 +467,226 @@ test("Match history: owner creates and reads own records; cross-user and mutatio
       .set({ ...record, userId: BOB_UID })
   );
 });
+
+// --- 6. CHESS LEADERBOARD & CHESS ONLINE ROOMS ---
+
+function validChessLeaderboardPayload(uid, nickname = "Alice") {
+  const ts = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    nickname,
+    avatarId: "v1:FOX:COBALT:GOLD_RING:CROWN",
+    googleLinked: true,
+    wins: 1,
+    losses: 0,
+    draws: 0,
+    gamesPlayed: 1,
+    weeklyWins: 1,
+    weeklyLosses: 0,
+    weeklyDraws: 0,
+    weeklyGamesPlayed: 1,
+    weekKey: "2026-W47",
+    createdAt: ts,
+    updatedAt: ts,
+  };
+}
+
+function validChessRoomPayload(roomCode, hostUid, publicMatchmaking = false) {
+  const ts = new Date(Date.now() - 2000);
+  return {
+    roomCode,
+    hostUid,
+    status: "LOBBY",
+    publicMatchmaking,
+    timeControl: "MIN_5",
+    memberUids: [hostUid],
+    whiteUid: hostUid,
+    whiteNickname: "Alice",
+    whiteAvatarId: "",
+    whiteConnected: true,
+    whiteLastHeartbeatMs: Date.now(),
+    whiteTimeMs: 300000,
+    whiteRematchVoted: false,
+    blackUid: "",
+    blackNickname: "",
+    blackAvatarId: "",
+    blackConnected: false,
+    blackLastHeartbeatMs: 0,
+    blackTimeMs: 300000,
+    blackRematchVoted: false,
+    moves: [],
+    moveSeq: 0,
+    drawOfferBy: "",
+    winnerColor: "",
+    endReason: "",
+    lastActionSummary: "Waiting for opponent",
+    turnStartedAt: ts,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+}
+
+test("Chess Leaderboard: owner creates/updates W/L/D; aligned query succeeds; unauth & cross-user fail", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertFails(
+    unauthDb.collection("chessLeaderboard").where("googleLinked", "==", true).get()
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("chessLeaderboard").doc(ALICE_UID).set(validChessLeaderboardPayload(ALICE_UID))
+  );
+
+  await assertSucceeds(
+    bobDb.collection("chessLeaderboard").where("googleLinked", "==", true).get()
+  );
+  await assertFails(bobDb.collection("chessLeaderboard").get());
+
+  // Valid incremental draw update
+  await assertSucceeds(
+    aliceDb.collection("chessLeaderboard").doc(ALICE_UID).update({
+      draws: 1,
+      gamesPlayed: 2,
+      weeklyDraws: 1,
+      weeklyGamesPlayed: 2,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Cross-user write rejected
+  await assertFails(
+    bobDb.collection("chessLeaderboard").doc(ALICE_UID).update({
+      wins: 2,
+      gamesPlayed: 3,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Stat inflation rejected
+  await assertFails(
+    aliceDb.collection("chessLeaderboard").doc(ALICE_UID).update({
+      wins: 99,
+      gamesPlayed: 100,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+
+test("Chess Rooms: create, matchmaking query, join, move, no-undo enforcement, finish, rematch, close lock", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+
+  const refAlice = aliceDb.collection("chessRooms").doc("CHSS42");
+  const refBob = bobDb.collection("chessRooms").doc("CHSS42");
+  const refCharlie = charlieDb.collection("chessRooms").doc("CHSS42");
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection("chessRooms").doc("CHSS42").get());
+
+  // 1. Alice creates public matchmaking Chess room
+  await assertSucceeds(refAlice.set(validChessRoomPayload("CHSS42", ALICE_UID, true)));
+
+  // 2. Bob runs aligned matchmaking query
+  await assertSucceeds(
+    bobDb
+      .collection("chessRooms")
+      .where("publicMatchmaking", "==", true)
+      .where("status", "==", "LOBBY")
+      .get()
+  );
+  await assertFails(bobDb.collection("chessRooms").get());
+
+  // 3. Bob joins lobby (random color assignment -> Bob White, Alice Black)
+  await assertSucceeds(
+    refBob.update({
+      memberUids: [ALICE_UID, BOB_UID],
+      status: "PLAYING",
+      whiteUid: BOB_UID,
+      whiteNickname: "Bob",
+      whiteConnected: true,
+      whiteLastHeartbeatMs: Date.now(),
+      blackUid: ALICE_UID,
+      blackNickname: "Alice",
+      blackConnected: true,
+      blackLastHeartbeatMs: Date.now(),
+      lastActionSummary: "Match started",
+      turnStartedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 4. Non-member Charlie cannot mutate PLAYING chess room
+  await assertFails(
+    refCharlie.update({
+      moves: ["e2e4"],
+      moveSeq: 1,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 5. Bob submits legal move e2e4
+  await assertSucceeds(
+    refBob.update({
+      moves: ["e2e4"],
+      moveSeq: 1,
+      lastActionSummary: "White played e4",
+      turnStartedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 6. Strict NO-UNDO online: shrinking moves array during PLAYING must fail!
+  await assertFails(
+    refBob.update({
+      moves: [],
+      moveSeq: 2,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 7. Finish by resignation -> Rematch -> Close terminal lock
+  await assertSucceeds(
+    refAlice.update({
+      status: "FINISHED",
+      winnerColor: "WHITE",
+      endReason: "RESIGNATION",
+      lastActionSummary: "Black resigned",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertSucceeds(
+    refBob.update({
+      status: "PLAYING",
+      moves: [],
+      moveSeq: 0,
+      winnerColor: "",
+      endReason: "",
+      whiteRematchVoted: false,
+      blackRematchVoted: false,
+      lastActionSummary: "Rematch started!",
+      turnStartedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertSucceeds(
+    refAlice.update({
+      status: "CLOSED",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Closed room cannot be reopened
+  await assertFails(
+    refAlice.update({
+      status: "PLAYING",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+

@@ -123,7 +123,7 @@ fun CrashLogDialog(
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             clipboard?.setPrimaryClip(
-                                ClipData.newPlainText("Ludo for M Crash Log", crashLogText)
+                                ClipData.newPlainText("Games for M Crash Log", crashLogText)
                             )
                             copied = true
                         },

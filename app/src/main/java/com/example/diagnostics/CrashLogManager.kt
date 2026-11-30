@@ -72,7 +72,7 @@ object CrashLogManager {
             }
 
             val report = buildString {
-                appendLine("=== Ludo for M Crash Report ===")
+                appendLine("=== Games for M Crash Report ===")
                 appendLine("App Version: ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}, debug=${BuildConfig.DEBUG})")
                 appendLine("Time: $timestamp")
                 appendLine("Source: $source")

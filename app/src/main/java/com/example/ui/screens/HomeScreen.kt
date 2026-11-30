@@ -21,11 +21,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
@@ -72,7 +74,8 @@ fun HomeScreen(
     onStatsClick: () -> Unit = {},
     onTutorialClick: () -> Unit = {},
     onAccountClick: () -> Unit = {},
-    onSettingsClick: () -> Unit
+    onSettingsClick: () -> Unit,
+    onSwitchGameClick: () -> Unit = {}
 ) {
     val theme = LocalLudoTheme.current
     val resumeBg = lerp(theme.surface, theme.green, if (theme.isDarkSurface) 0.16f else 0.10f)
@@ -95,18 +98,30 @@ fun HomeScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top Header Row: Account/Guest status pill + Tutorial + Settings
+            // Top Header Row: Back to Switch Game + Account/Guest status pill + Tutorial + Settings
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    onClick = onAccountClick,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .ludoShadow(theme.cardShadow, 999.dp)
-                        .testTag("home_account_pill"),
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CartoonIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.cd_switch_game),
+                        onClick = onSwitchGameClick,
+                        modifier = Modifier.testTag("home_switch_game_back_button")
+                    )
+
+                    Surface(
+                        onClick = onAccountClick,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .ludoShadow(theme.cardShadow, 999.dp)
+                            .testTag("home_account_pill"),
                     shape = RoundedCornerShape(999.dp),
                     color = if (authState.isSignedInWithGoogle) signedInPillBg else theme.surface,
                     border = BorderStroke(
@@ -137,6 +152,7 @@ fun HomeScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
                 }
 
                 Spacer(Modifier.width(8.dp))
@@ -236,7 +252,7 @@ fun HomeScreen(
                     Spacer(Modifier.height(14.dp))
 
                     Text(
-                        text = stringResource(R.string.app_name),
+                        text = stringResource(R.string.game_ludo_title),
                         style = MaterialTheme.typography.displayMedium,
                         color = heroTitleColor,
                         textAlign = TextAlign.Center
@@ -245,7 +261,7 @@ fun HomeScreen(
                     Spacer(Modifier.height(4.dp))
 
                     Text(
-                        text = stringResource(R.string.splash_tagline),
+                        text = stringResource(R.string.ludo_tagline),
                         style = MaterialTheme.typography.bodyLarge,
                         color = theme.surfaceMutedText,
                         textAlign = TextAlign.Center
@@ -338,6 +354,21 @@ fun HomeScreen(
                     modifier = Modifier.weight(1f)
                 )
             }
+
+            Spacer(Modifier.height(12.dp))
+
+            CartoonButton(
+                text = stringResource(R.string.switch_game),
+                onClick = onSwitchGameClick,
+                tag = "home_switch_game_button",
+                icon = Icons.Filled.GridView,
+                containerColor = theme.surfaceVariant,
+                lipColor = theme.chipLine,
+                contentColor = theme.surfaceText,
+                minHeight = 48.dp,
+                cornerRadius = 18.dp,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             Spacer(Modifier.height(20.dp))
         }

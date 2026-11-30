@@ -122,6 +122,32 @@ data class GraphicsConfig(
     fun scaleInt(baseMs: Int, minMs: Int = 16): Int = animationSpeed.scaleInt(baseMs, minMs)
 }
 
+/**
+ * Shared UI state model consumed by [com.example.ui.settings.GraphicsSettingsSection]
+ * so both Ludo Settings and Chess Settings share one consistent layout without duplicating UI code.
+ */
+@Immutable
+data class GraphicsSettingsState(
+    val graphicsQuality: GraphicsQuality = GraphicsQuality.ULTRA,
+    val frameRate: FrameRateOption = FrameRateOption.HZ_120,
+    val animationSpeed: AnimationSpeed = AnimationSpeed.NORMAL,
+    val boardDepthEnabled: Boolean = true,
+    val tokenGlowEnabled: Boolean = true,
+    val particleEffectsEnabled: Boolean = true,
+    val dice3DEnabled: Boolean = true,
+    val animatedBackgroundEnabled: Boolean = true,
+    val batterySaverEnabled: Boolean = false,
+    val showFpsCounter: Boolean = false
+) {
+    fun effectiveFrameRate(
+        supportedOptions: List<FrameRateOption>,
+        maxSupportedHz: Int
+    ): FrameRateOption {
+        if (batterySaverEnabled) return FrameRateOption.HZ_60
+        return FrameRateOption.coerceToSupported(frameRate, supportedOptions, maxSupportedHz)
+    }
+}
+
 val LocalGraphicsConfig = staticCompositionLocalOf { GraphicsConfig() }
 
 /**

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,12 +48,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.chess.online.RankedChessLeaderboardRow
 import com.example.data.PlayerAvatarCodec
 import com.example.engine.GameModeId
 import com.example.online.RankedLeaderboardRow
 import com.example.ui.components.CartoonCard
 import com.example.ui.components.CartoonIconButton
 import com.example.ui.components.PlayerAvatarBadge
+import com.example.ui.online.ChessLeaderboardUiState
+import com.example.ui.online.LeaderboardGameTab
 import com.example.ui.online.LeaderboardTab
 import com.example.ui.online.LeaderboardUiState
 import com.example.ui.theme.AvatarArtPalette
@@ -61,8 +65,10 @@ import com.example.ui.theme.ludoShadow
 
 /**
  * Global Leaderboard (Google accounts only):
+ * - Top game tabs to switch between Ludo and Chess
  * - All-Time and This Week tabs
- * - Wins, Games Played, and Win Rate %
+ * - Ludo: Wins, Games Played, Win Rate % + per-mode filter chips
+ * - Chess: Wins / Losses / Draws + Win Rate %
  * - Always displays the current player's own rank card pinned at the bottom even if outside Top 100
  */
 @Composable
@@ -73,7 +79,10 @@ fun LeaderboardScreen(
     onSelectTab: (LeaderboardTab) -> Unit,
     onBackClick: () -> Unit,
     selectedMode: GameModeId? = null,
-    onSelectModeFilter: (GameModeId?) -> Unit = {}
+    onSelectModeFilter: (GameModeId?) -> Unit = {},
+    selectedGameTab: LeaderboardGameTab = LeaderboardGameTab.LUDO,
+    onSelectGameTab: (LeaderboardGameTab) -> Unit = {},
+    chessUiState: ChessLeaderboardUiState = ChessLeaderboardUiState.Loading
 ) {
     val theme = LocalLudoTheme.current
     val selectedTabIndex = if (selectedTab == LeaderboardTab.ALL_TIME) 0 else 1
@@ -128,6 +137,44 @@ fun LeaderboardScreen(
 
             Spacer(Modifier.height(12.dp))
 
+            // Game switcher tabs: Ludo | Chess
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .ludoShadow(theme.cardShadow, 18.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = theme.surface,
+                border = BorderStroke(1.2.dp, theme.chipLine)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GameTabPill(
+                        label = "Ludo",
+                        selected = selectedGameTab == LeaderboardGameTab.LUDO,
+                        accent = theme.primaryActionBg,
+                        onAccent = theme.onPrimaryAction,
+                        tag = "leaderboard_game_tab_ludo",
+                        onClick = { onSelectGameTab(LeaderboardGameTab.LUDO) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    GameTabPill(
+                        label = "Chess",
+                        selected = selectedGameTab == LeaderboardGameTab.CHESS,
+                        accent = theme.blue,
+                        onAccent = Color.White,
+                        tag = "leaderboard_game_tab_chess",
+                        onClick = { onSelectGameTab(LeaderboardGameTab.CHESS) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
             // All-Time / This Week Tabs
             Surface(
                 modifier = Modifier.ludoShadow(theme.cardShadow, 18.dp),
@@ -180,147 +227,273 @@ fun LeaderboardScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            // Per-mode wins filter chips
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    FilterChip(
-                        selected = selectedMode == null,
-                        onClick = { onSelectModeFilter(null) },
-                        label = {
-                            Text(
-                                text = "All Modes",
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = theme.surface,
-                            labelColor = theme.surfaceText,
-                            selectedContainerColor = theme.primaryActionBg,
-                            selectedLabelColor = theme.onPrimaryAction
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
+            if (selectedGameTab == LeaderboardGameTab.LUDO) {
+                // Per-mode wins filter chips (Ludo only — unchanged)
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        FilterChip(
                             selected = selectedMode == null,
-                            borderColor = theme.chipLine,
-                            selectedBorderColor = theme.primaryActionBg
-                        ),
-                        modifier = Modifier.testTag("leaderboard_mode_all")
-                    )
-                }
-                items(GameModeId.entries, key = { it.name }) { mode ->
-                    FilterChip(
-                        selected = selectedMode == mode,
-                        onClick = { onSelectModeFilter(mode) },
-                        label = {
-                            Text(
-                                text = mode.title,
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = theme.surface,
-                            labelColor = theme.surfaceText,
-                            selectedContainerColor = theme.primaryActionBg,
-                            selectedLabelColor = theme.onPrimaryAction
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selectedMode == mode,
-                            borderColor = theme.chipLine,
-                            selectedBorderColor = theme.primaryActionBg
-                        ),
-                        modifier = Modifier.testTag("leaderboard_mode_${mode.name.lowercase()}")
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Body
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when (uiState) {
-                    LeaderboardUiState.Loading -> {
-                        CircularProgressIndicator(
-                            color = theme.blue,
-                            modifier = Modifier.align(Alignment.Center)
+                            onClick = { onSelectModeFilter(null) },
+                            label = {
+                                Text(
+                                    text = "All Modes",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = theme.surface,
+                                labelColor = theme.surfaceText,
+                                selectedContainerColor = theme.primaryActionBg,
+                                selectedLabelColor = theme.onPrimaryAction
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selectedMode == null,
+                                borderColor = theme.chipLine,
+                                selectedBorderColor = theme.primaryActionBg
+                            ),
+                            modifier = Modifier.testTag("leaderboard_mode_all")
                         )
                     }
+                    items(GameModeId.entries, key = { it.name }) { mode ->
+                        FilterChip(
+                            selected = selectedMode == mode,
+                            onClick = { onSelectModeFilter(mode) },
+                            label = {
+                                Text(
+                                    text = mode.title,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = theme.surface,
+                                labelColor = theme.surfaceText,
+                                selectedContainerColor = theme.primaryActionBg,
+                                selectedLabelColor = theme.onPrimaryAction
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selectedMode == mode,
+                                borderColor = theme.chipLine,
+                                selectedBorderColor = theme.primaryActionBg
+                            ),
+                            modifier = Modifier.testTag("leaderboard_mode_${mode.name.lowercase()}")
+                        )
+                    }
+                }
 
-                    is LeaderboardUiState.Error -> {
-                        CartoonCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.Center),
-                            borderColor = theme.red
-                        ) {
-                            Text(
-                                text = uiState.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = errorTextColor
+                Spacer(Modifier.height(10.dp))
+
+                // Ludo Body
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (uiState) {
+                        LeaderboardUiState.Loading -> {
+                            CircularProgressIndicator(
+                                color = theme.blue,
+                                modifier = Modifier.align(Alignment.Center)
                             )
                         }
-                    }
 
-                    is LeaderboardUiState.Success -> {
-                        val entries = uiState.snapshot.topEntries
-                        if (entries.isEmpty()) {
+                        is LeaderboardUiState.Error -> {
                             CartoonCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .align(Alignment.Center)
+                                    .align(Alignment.Center),
+                                borderColor = theme.red
                             ) {
                                 Text(
-                                    text = "No ranked matches yet for this period. Play an online match to claim #1!",
+                                    text = uiState.message,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = theme.surfaceMutedText
+                                    color = errorTextColor
                                 )
                             }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(entries, key = { it.entry.userId }) { row ->
-                                    LeaderboardRowCard(
-                                        row = row,
-                                        isCurrentUser = row.entry.userId == myUid
+                        }
+
+                        is LeaderboardUiState.Success -> {
+                            val entries = uiState.snapshot.topEntries
+                            if (entries.isEmpty()) {
+                                CartoonCard(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .align(Alignment.Center)
+                                ) {
+                                    Text(
+                                        text = "No ranked matches yet for this period. Play an online match to claim #1!",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = theme.surfaceMutedText
                                     )
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(entries, key = { it.entry.userId }) { row ->
+                                        LeaderboardRowCard(
+                                            row = row,
+                                            isCurrentUser = row.entry.userId == myUid
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // Pinned current user's rank footer (always visible even if rank > 100)
-            if (uiState is LeaderboardUiState.Success) {
-                Spacer(Modifier.height(8.dp))
-                val myRow = uiState.snapshot.myRow
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .ludoShadow(theme.cardShadow, 20.dp)
-                        .testTag("leaderboard_my_rank_footer"),
-                    shape = RoundedCornerShape(20.dp),
-                    color = theme.primaryActionBg,
-                    border = BorderStroke(1.5.dp, theme.surface.copy(alpha = 0.45f))
-                ) {
-                    if (myRow != null) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                // Pinned current user's Ludo rank footer
+                if (uiState is LeaderboardUiState.Success) {
+                    Spacer(Modifier.height(8.dp))
+                    val myRow = uiState.snapshot.myRow
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .ludoShadow(theme.cardShadow, 20.dp)
+                            .testTag("leaderboard_my_rank_footer"),
+                        shape = RoundedCornerShape(20.dp),
+                        color = theme.primaryActionBg,
+                        border = BorderStroke(1.5.dp, theme.surface.copy(alpha = 0.45f))
+                    ) {
+                        if (myRow != null) {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = theme.yellow
+                                    ) {
+                                        Text(
+                                            text = "#${myRow.rank}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = theme.contrastingTextOn(theme.yellow),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                    PlayerAvatarBadge(
+                                        avatar = PlayerAvatarCodec.resolve(
+                                            raw = myRow.entry.avatarId,
+                                            seed = myRow.entry.userId.hashCode()
+                                        ),
+                                        size = 38.dp,
+                                        contentDescription = myRow.entry.nickname
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Your Rank • ${myRow.entry.nickname}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = theme.onPrimaryAction,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${myRow.wins}W • ${myRow.gamesPlayed}G • ${myRow.winRatePercent}% Win Rate",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = theme.onPrimaryAction.copy(alpha = 0.88f)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Your Rank: Unranked — Play an online match to get ranked!",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = theme.onPrimaryAction,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Chess Leaderboard Body (Wins / Losses / Draws)
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (chessUiState) {
+                        ChessLeaderboardUiState.Loading -> {
+                            CircularProgressIndicator(
+                                color = theme.blue,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+
+                        is ChessLeaderboardUiState.Error -> {
+                            CartoonCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.Center),
+                                borderColor = theme.red
+                            ) {
+                                Text(
+                                    text = chessUiState.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = errorTextColor
+                                )
+                            }
+                        }
+
+                        is ChessLeaderboardUiState.Success -> {
+                            val entries = chessUiState.snapshot.topEntries
+                            if (entries.isEmpty()) {
+                                CartoonCard(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .align(Alignment.Center)
+                                ) {
+                                    Text(
+                                        text = "No ranked Chess games yet for this period. Play Online Chess to claim #1!",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = theme.surfaceMutedText
+                                    )
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(entries, key = { it.entry.userId }) { row ->
+                                        ChessLeaderboardRowCard(
+                                            row = row,
+                                            isCurrentUser = row.entry.userId == myUid
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pinned current user's Chess rank footer
+                if (chessUiState is ChessLeaderboardUiState.Success) {
+                    Spacer(Modifier.height(8.dp))
+                    val myRow = chessUiState.snapshot.myRow
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .ludoShadow(theme.cardShadow, 20.dp)
+                            .testTag("leaderboard_chess_my_rank_footer"),
+                        shape = RoundedCornerShape(20.dp),
+                        color = theme.blue,
+                        border = BorderStroke(1.5.dp, theme.surface.copy(alpha = 0.45f))
+                    ) {
+                        if (myRow != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Surface(
                                     shape = CircleShape,
@@ -342,31 +515,159 @@ fun LeaderboardScreen(
                                     size = 38.dp,
                                     contentDescription = myRow.entry.nickname
                                 )
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Your Rank • ${myRow.entry.nickname}",
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = theme.onPrimaryAction,
+                                        color = Color.White,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${myRow.wins}W • ${myRow.gamesPlayed}G • ${myRow.winRatePercent}% Win Rate",
+                                        text = "${myRow.wins}W • ${myRow.losses}L • ${myRow.draws}D • ${myRow.winRatePercent}% WR",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = theme.onPrimaryAction.copy(alpha = 0.88f)
+                                        color = Color.White.copy(alpha = 0.9f)
                                     )
                                 }
                             }
+                        } else {
+                            Text(
+                                text = "Your Chess Rank: Unranked — Play an online Chess match to get ranked!",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                            )
                         }
-                    } else {
-                        Text(
-                            text = "Your Rank: Unranked — Play an online match to get ranked!",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = theme.onPrimaryAction,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-                        )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GameTabPill(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onAccent: Color,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val theme = LocalLudoTheme.current
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .clip(shape)
+            .background(if (selected) accent else Color.Transparent)
+            .clickable(onClick = onClick)
+            .testTag(tag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (selected) onAccent else theme.surfaceText,
+            fontWeight = FontWeight.ExtraBold
+        )
+    }
+}
+
+@Composable
+private fun ChessLeaderboardRowCard(
+    row: RankedChessLeaderboardRow,
+    isCurrentUser: Boolean
+) {
+    val theme = LocalLudoTheme.current
+    val badgeBg = when (row.rank) {
+        1 -> AvatarArtPalette.medalGold
+        2 -> AvatarArtPalette.medalSilver
+        3 -> AvatarArtPalette.medalBronze
+        else -> theme.surfaceVariant
+    }
+    val badgeTextColor = theme.contrastingTextOn(badgeBg)
+    val rowBg = if (isCurrentUser) {
+        lerp(theme.surface, theme.blue, if (theme.isDarkSurface) 0.20f else 0.10f)
+    } else {
+        theme.surface
+    }
+    val winsColor = theme.accessibleAccentOn(theme.blue, rowBg)
+    val wrColor = theme.accessibleAccentOn(theme.green, rowBg)
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .ludoShadow(theme.cardShadow, 18.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = rowBg,
+        border = BorderStroke(
+            width = if (isCurrentUser) 2.dp else 1.dp,
+            color = if (isCurrentUser) theme.blue else theme.chipLine
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "#${row.rank}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = badgeTextColor,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+
+            PlayerAvatarBadge(
+                avatar = PlayerAvatarCodec.resolve(
+                    raw = row.entry.avatarId,
+                    seed = row.entry.userId.hashCode()
+                ),
+                size = 40.dp,
+                contentDescription = row.entry.nickname
+            )
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isCurrentUser) "${row.entry.nickname} (You)" else row.entry.nickname,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = theme.surfaceText,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${row.wins}W • ${row.losses}L • ${row.draws}D",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = theme.surfaceMutedText,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "${row.wins} Wins",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = winsColor,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = "${row.winRatePercent}% WR",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = wrColor,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }

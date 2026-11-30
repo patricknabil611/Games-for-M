@@ -348,6 +348,76 @@
         "players",
         "createdAt"
       ]
+    },
+    "ChessLeaderboardEntry": {
+      "title": "ChessLeaderboardEntry",
+      "description": "Public non-PII global Chess leaderboard stats (wins, losses, draws) for Google-authenticated players only.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "nickname": { "type": "string", "description": "Public display nickname (1-24 characters)." },
+        "avatarId": { "type": "string", "description": "Encoded custom avatar identifier (optional, max 64 characters)." },
+        "googleLinked": { "type": "boolean", "description": "Must be true so only Google accounts appear on the leaderboard." },
+        "wins": { "type": "integer", "description": "All-time Chess wins." },
+        "losses": { "type": "integer", "description": "All-time Chess losses." },
+        "draws": { "type": "integer", "description": "All-time Chess draws." },
+        "gamesPlayed": { "type": "integer", "description": "All-time Chess games played." },
+        "weeklyWins": { "type": "integer", "description": "This week Chess wins." },
+        "weeklyLosses": { "type": "integer", "description": "This week Chess losses." },
+        "weeklyDraws": { "type": "integer", "description": "This week Chess draws." },
+        "weeklyGamesPlayed": { "type": "integer", "description": "This week Chess games played." },
+        "weekKey": { "type": "string", "description": "ISO year-week identifier." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "nickname", "googleLinked", "wins", "losses", "draws", "gamesPlayed",
+        "weeklyWins", "weeklyLosses", "weeklyDraws", "weeklyGamesPlayed", "weekKey",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "ChessRoom": {
+      "title": "ChessRoom",
+      "description": "Real-time 1v1 online Chess room supporting private room codes, quick matchmaking, clocks, disconnect handling, draw offers, resignation, and rematch voting.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "status": { "type": "string", "enum": ["LOBBY", "PLAYING", "FINISHED", "CLOSED"] },
+        "publicMatchmaking": { "type": "boolean" },
+        "timeControl": { "type": "string", "enum": ["NO_TIMER", "MIN_3", "MIN_5", "MIN_10", "BLITZ_3_2", "RAPID_10_5"] },
+        "memberUids": { "type": "array" },
+        "whiteUid": { "type": "string" },
+        "whiteNickname": { "type": "string" },
+        "whiteAvatarId": { "type": "string" },
+        "whiteConnected": { "type": "boolean" },
+        "whiteLastHeartbeatMs": { "type": "integer" },
+        "whiteTimeMs": { "type": "integer" },
+        "whiteRematchVoted": { "type": "boolean" },
+        "blackUid": { "type": "string" },
+        "blackNickname": { "type": "string" },
+        "blackAvatarId": { "type": "string" },
+        "blackConnected": { "type": "boolean" },
+        "blackLastHeartbeatMs": { "type": "integer" },
+        "blackTimeMs": { "type": "integer" },
+        "blackRematchVoted": { "type": "boolean" },
+        "moves": { "type": "array" },
+        "moveSeq": { "type": "integer" },
+        "drawOfferBy": { "type": "string" },
+        "winnerColor": { "type": "string" },
+        "endReason": { "type": "string" },
+        "lastActionSummary": { "type": "string" },
+        "turnStartedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomCode", "hostUid", "status", "publicMatchmaking", "timeControl", "memberUids",
+        "whiteUid", "whiteNickname", "whiteAvatarId", "whiteConnected", "whiteLastHeartbeatMs", "whiteTimeMs", "whiteRematchVoted",
+        "blackUid", "blackNickname", "blackAvatarId", "blackConnected", "blackLastHeartbeatMs", "blackTimeMs", "blackRematchVoted",
+        "moves", "moveSeq", "drawOfferBy", "winnerColor", "endReason", "lastActionSummary",
+        "turnStartedAt", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -361,11 +431,19 @@
     },
     "/leaderboard/{userId}": {
       "schema": { "$ref": "#/entities/LeaderboardEntry" },
-      "description": "Global leaderboard stats for Google-authenticated players."
+      "description": "Global Ludo leaderboard stats for Google-authenticated players."
     },
     "/rooms/{roomCode}": {
       "schema": { "$ref": "#/entities/OnlineRoom" },
-      "description": "Online multiplayer rooms for friend codes, matchmaking, live turn state, and rematch voting."
+      "description": "Online Ludo multiplayer rooms for friend codes, matchmaking, live turn state, and rematch voting."
+    },
+    "/chessLeaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/ChessLeaderboardEntry" },
+      "description": "Global Chess leaderboard stats (wins, losses, draws) for Google-authenticated players."
+    },
+    "/chessRooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/ChessRoom" },
+      "description": "Online 1v1 Chess rooms for private room codes, quick matchmaking, clocks, and rematch voting."
     }
   }
 }

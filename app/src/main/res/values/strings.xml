@@ -1,6 +1,7 @@
 <resources>
-    <string name="app_name">Ludo for M</string>
-    <string name="splash_tagline">Roll, Hop &amp; Win Together!</string>
+    <string name="app_name">Games for M</string>
+    <string name="splash_tagline">Board Games • Play Together!</string>
+    <string name="ludo_tagline">Roll, Hop &amp; Win Together!</string>
     <string name="home_play">Play</string>
     <string name="home_settings">Settings</string>
     <string name="home_pass_and_play_badge">Pass &amp; Play • 2–4 Players</string>
@@ -137,4 +138,17 @@
     <string name="die_choice_used_label">Used</string>
     <string name="die_choice_no_moves_label">No move</string>
     <string name="cd_close_die_choice">Close die selector</string>
+    <string name="picker_title">Choose a Game</string>
+    <string name="picker_subtitle">Pick a classic board game to jump right in</string>
+    <string name="picker_last_played_badge">Last Played</string>
+    <string name="picker_play_cta">Play</string>
+    <string name="picker_coming_soon_badge">Coming Soon</string>
+    <string name="switch_game">Switch Game</string>
+    <string name="cd_switch_game">Switch Game</string>
+    <string name="game_ludo_title">Ludo</string>
+    <string name="game_ludo_tagline">Classic dice race, power-ups, bots &amp; online matches</string>
+    <string name="game_chess_title">Chess</string>
+    <string name="game_chess_tagline">Pass &amp; play, smart bots, board themes &amp; online matches</string>
+    <string name="settings_ludo_title">Ludo Settings</string>
+    <string name="about_app_title">About Games for M</string>
 </resources>

@@ -39,6 +39,7 @@ data class AppSettings(
     val animatedBackgroundEnabled: Boolean = true,
     val batterySaverEnabled: Boolean = false,
     val showFpsCounter: Boolean = false,
+    val lastPlayedGame: GameId? = null,
     val isLoaded: Boolean = false
 ) {
     val hasSeenPowerUpGuide: Boolean
@@ -53,6 +54,19 @@ data class AppSettings(
         dice3DEnabled = if (batterySaverEnabled) true else dice3DEnabled,
         animatedBackgroundEnabled = if (batterySaverEnabled) false else animatedBackgroundEnabled,
         animationSpeed = animationSpeed,
+        showFpsCounter = showFpsCounter
+    )
+
+    fun toGraphicsSettingsState(): GraphicsSettingsState = GraphicsSettingsState(
+        graphicsQuality = graphicsQuality,
+        frameRate = frameRate,
+        animationSpeed = animationSpeed,
+        boardDepthEnabled = boardDepthEnabled,
+        tokenGlowEnabled = tokenGlowEnabled,
+        particleEffectsEnabled = particleEffectsEnabled,
+        dice3DEnabled = dice3DEnabled,
+        animatedBackgroundEnabled = animatedBackgroundEnabled,
+        batterySaverEnabled = batterySaverEnabled,
         showFpsCounter = showFpsCounter
     )
 
@@ -80,6 +94,7 @@ class SettingsRepository(
         val SEEN_TUTORIAL = booleanPreferencesKey("seen_tutorial")
         val SEEN_MODE_GUIDES = stringSetPreferencesKey("seen_mode_guides")
         val ACTIVE_ONLINE_ROOM = stringPreferencesKey("active_online_room_code")
+        val LAST_PLAYED_GAME = stringPreferencesKey("last_played_game")
 
         // New Graphics settings keys
         val GRAPHICS_QUALITY = stringPreferencesKey("graphics_quality")
@@ -141,6 +156,7 @@ class SettingsRepository(
             animatedBackgroundEnabled = if (batterySaver) false else (prefs[Keys.ANIMATED_BACKGROUND] ?: true),
             batterySaverEnabled = batterySaver,
             showFpsCounter = prefs[Keys.SHOW_FPS_COUNTER] ?: false,
+            lastPlayedGame = GameId.fromStorageKey(prefs[Keys.LAST_PLAYED_GAME]),
             isLoaded = true
         )
     }
@@ -344,6 +360,12 @@ class SettingsRepository(
             } else {
                 prefs[Keys.ACTIVE_ONLINE_ROOM] = clean
             }
+        }
+    }
+
+    suspend fun setLastPlayedGame(game: GameId) {
+        context.ludoSettingsDataStore.edit { prefs ->
+            prefs[Keys.LAST_PLAYED_GAME] = game.name
         }
     }
 }

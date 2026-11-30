@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Single-color silhouette for Android 13+ themed icons (no glows) -->
+    <group
+        android:translateX="19.184"
+        android:translateY="19.116"
+        android:scaleX="0.136"
+        android:scaleY="0.136">
+
+        <!-- Crown + 3 tip balls + band -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="4"
+            android:strokeLineJoin="round"
+            android:pathData="M190,150 L198,84 L230,118 L256,72 L282,118 L314,84 L322,150 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M189,80 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0 Z M246,68 a10,10 0 1,0 20,0 a10,10 0 1,0 -20,0 Z M305,80 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0 Z M194,152 L318,152 A6,6 0 0,1 324,158 L324,162 A6,6 0 0,1 318,168 L194,168 A6,6 0 0,1 188,162 L188,158 A6,6 0 0,1 194,152 Z" />
+
+        <!-- Bold M -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="6"
+            android:strokeLineJoin="round"
+            android:pathData="M131,392 L131,190 L196,190 L256,282 L316,190 L381,190 L381,392 L321,392 L321,290 L276,355 L236,355 L191,290 L191,392 Z" />
+
+        <!-- Four dice dots -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M149,438 a17,17 0 1,0 34,0 a17,17 0 1,0 -34,0 Z M209,438 a17,17 0 1,0 34,0 a17,17 0 1,0 -34,0 Z M269,438 a17,17 0 1,0 34,0 a17,17 0 1,0 -34,0 Z M329,438 a17,17 0 1,0 34,0 a17,17 0 1,0 -34,0 Z" />
+    </group>
+</vector>

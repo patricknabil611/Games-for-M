@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AnimationSpeed
 import com.example.data.AppSettings
 import com.example.data.FrameRateOption
+import com.example.data.GameId
 import com.example.data.GraphicsQuality
 import com.example.data.SettingsRepository
 import com.example.engine.GameModeId
@@ -107,6 +108,10 @@ class SettingsViewModel(
 
     fun setActiveOnlineRoomCode(roomCode: String) {
         viewModelScope.launch { repository.setActiveOnlineRoomCode(roomCode) }
+    }
+
+    fun setLastPlayedGame(game: GameId) {
+        viewModelScope.launch { repository.setLastPlayedGame(game) }
     }
 
     class Factory(

@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.ludoform.qwrtxz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 15
-    versionName = "28.05.92.17"
+    versionCode = 17
+    versionName = "28.05.92.18"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -81,7 +81,7 @@ secrets {
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
 val exportNamedApk = tasks.register<Sync>("exportNamedApk") {
-  val apkFileName = "LudoForM-v${android.defaultConfig.versionName ?: "1.0"}.apk"
+  val apkFileName = "GamesForM-v${android.defaultConfig.versionName ?: "1.0"}.apk"
   inputs.property("apkFileName", apkFileName)
   mustRunAfter("packageDebug", "assembleDebug")
   from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))

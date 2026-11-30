@@ -353,5 +353,220 @@ service cloud.firestore {
                        existing().status == 'LOBBY' &&
                        existing().memberUids.size() <= 1;
     }
+
+    // --- Chess Entity Validators ---
+
+    function isValidChessTimeControl(tc) {
+      return tc is string && tc in [
+        'NO_TIMER', 'MIN_3', 'MIN_5', 'MIN_10', 'BLITZ_3_2', 'RAPID_10_5'
+      ];
+    }
+
+    function isValidChessLeaderboardEntry(data) {
+      return data.userId is string && isValidId(data.userId) &&
+             data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 24 &&
+             (!('avatarId' in data) || (data.avatarId is string && data.avatarId.size() <= 64)) &&
+             data.googleLinked is bool && data.googleLinked == true &&
+             data.wins is int && data.wins >= 0 &&
+             data.losses is int && data.losses >= 0 &&
+             data.draws is int && data.draws >= 0 &&
+             data.gamesPlayed is int && data.gamesPlayed >= (data.wins + data.losses + data.draws) &&
+             data.weeklyWins is int && data.weeklyWins >= 0 &&
+             data.weeklyLosses is int && data.weeklyLosses >= 0 &&
+             data.weeklyDraws is int && data.weeklyDraws >= 0 &&
+             data.weeklyGamesPlayed is int && data.weeklyGamesPlayed >= (data.weeklyWins + data.weeklyLosses + data.weeklyDraws) &&
+             data.weekKey is string && data.weekKey.size() >= 4 && data.weekKey.size() <= 16 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChessRoom(data) {
+      return isValidRoomCode(data.roomCode) &&
+             data.hostUid is string && data.hostUid.size() <= 128 &&
+             isValidRoomStatus(data.status) &&
+             data.publicMatchmaking is bool &&
+             isValidChessTimeControl(data.timeControl) &&
+             data.memberUids is list && data.memberUids.size() <= 2 &&
+             (data.memberUids.size() == 0 || (data.memberUids[0] is string && data.memberUids[0].size() <= 128)) &&
+             data.whiteUid is string && data.whiteUid.size() <= 128 &&
+             data.whiteNickname is string && data.whiteNickname.size() <= 24 &&
+             data.whiteAvatarId is string && data.whiteAvatarId.size() <= 64 &&
+             data.whiteConnected is bool &&
+             data.whiteLastHeartbeatMs is int && data.whiteLastHeartbeatMs >= 0 &&
+             data.whiteTimeMs is int && data.whiteTimeMs >= 0 && data.whiteTimeMs <= 3600000 &&
+             data.whiteRematchVoted is bool &&
+             data.blackUid is string && data.blackUid.size() <= 128 &&
+             data.blackNickname is string && data.blackNickname.size() <= 24 &&
+             data.blackAvatarId is string && data.blackAvatarId.size() <= 64 &&
+             data.blackConnected is bool &&
+             data.blackLastHeartbeatMs is int && data.blackLastHeartbeatMs >= 0 &&
+             data.blackTimeMs is int && data.blackTimeMs >= 0 && data.blackTimeMs <= 3600000 &&
+             data.blackRematchVoted is bool &&
+             data.moves is list && data.moves.size() <= 600 &&
+             data.moveSeq is int && data.moveSeq >= 0 &&
+             data.drawOfferBy is string && data.drawOfferBy in ['', 'WHITE', 'BLACK'] &&
+             data.winnerColor is string && data.winnerColor in ['', 'WHITE', 'BLACK', 'DRAW'] &&
+             data.endReason is string && data.endReason.size() <= 40 &&
+             data.lastActionSummary is string && data.lastActionSummary.size() <= 180 &&
+             data.turnStartedAt is timestamp && data.turnStartedAt <= request.time &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Collection: /chessLeaderboard/{userId} (Public Non-PII Chess Stats, Google Accounts Only) ---
+
+    match /chessLeaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) &&
+                    (request.auth.uid == userId || existing().googleLinked == true);
+      allow list: if isSignedIn() && resource.data.googleLinked == true;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().gamesPlayed <= 50 &&
+                       incoming().wins <= 50 &&
+                       incoming().losses <= 50 &&
+                       incoming().draws <= 50 &&
+                       incoming().keys().hasAll([
+                         'userId', 'nickname', 'googleLinked', 'wins', 'losses', 'draws', 'gamesPlayed',
+                         'weeklyWins', 'weeklyLosses', 'weeklyDraws', 'weeklyGamesPlayed', 'weekKey',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'nickname', 'avatarId', 'googleLinked', 'wins', 'losses', 'draws', 'gamesPlayed',
+                         'weeklyWins', 'weeklyLosses', 'weeklyDraws', 'weeklyGamesPlayed', 'weekKey',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidChessLeaderboardEntry(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidChessLeaderboardEntry(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().wins >= existing().wins &&
+                       incoming().losses >= existing().losses &&
+                       incoming().draws >= existing().draws &&
+                       incoming().gamesPlayed >= existing().gamesPlayed &&
+                       incoming().wins - existing().wins <= 50 &&
+                       incoming().losses - existing().losses <= 50 &&
+                       incoming().draws - existing().draws <= 50 &&
+                       incoming().gamesPlayed - existing().gamesPlayed <= 50 &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'nickname', 'avatarId', 'wins', 'losses', 'draws', 'gamesPlayed',
+                         'weeklyWins', 'weeklyLosses', 'weeklyDraws', 'weeklyGamesPlayed',
+                         'weekKey', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- Collection: /chessRooms/{roomCode} (Online 1v1 Chess Rooms & Matchmaking) ---
+
+    match /chessRooms/{roomCode} {
+      allow get: if isSignedIn() && isValidRoomCode(roomCode);
+
+      allow list: if isSignedIn() && (
+        (resource.data.status == 'LOBBY' && resource.data.publicMatchmaking == true) ||
+        (request.auth.uid in resource.data.memberUids)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       incoming().roomCode == roomCode &&
+                       incoming().hostUid == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().status == 'LOBBY' &&
+                       incoming().moveSeq == 0 &&
+                       incoming().moves.size() == 0 &&
+                       incoming().keys().hasAll([
+                         'roomCode', 'hostUid', 'status', 'publicMatchmaking', 'timeControl', 'memberUids',
+                         'whiteUid', 'whiteNickname', 'whiteAvatarId', 'whiteConnected', 'whiteLastHeartbeatMs', 'whiteTimeMs', 'whiteRematchVoted',
+                         'blackUid', 'blackNickname', 'blackAvatarId', 'blackConnected', 'blackLastHeartbeatMs', 'blackTimeMs', 'blackRematchVoted',
+                         'moves', 'moveSeq', 'drawOfferBy', 'winnerColor', 'endReason', 'lastActionSummary',
+                         'turnStartedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'roomCode', 'hostUid', 'status', 'publicMatchmaking', 'timeControl', 'memberUids',
+                         'whiteUid', 'whiteNickname', 'whiteAvatarId', 'whiteConnected', 'whiteLastHeartbeatMs', 'whiteTimeMs', 'whiteRematchVoted',
+                         'blackUid', 'blackNickname', 'blackAvatarId', 'blackConnected', 'blackLastHeartbeatMs', 'blackTimeMs', 'blackRematchVoted',
+                         'moves', 'moveSeq', 'drawOfferBy', 'winnerColor', 'endReason', 'lastActionSummary',
+                         'turnStartedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidChessRoom(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       isValidChessRoom(incoming()) &&
+                       existing().status != 'CLOSED' &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().publicMatchmaking == existing().publicMatchmaking &&
+                       (
+                         // Action 1: Second player joins open LOBBY (assigns random colors & starts PLAYING)
+                         (
+                           existing().status == 'LOBBY' &&
+                           !(request.auth.uid in existing().memberUids) &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().memberUids.size() == 2 &&
+                           incoming().hostUid == existing().hostUid &&
+                           incoming().status in ['LOBBY', 'PLAYING'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'memberUids', 'status',
+                             'whiteUid', 'whiteNickname', 'whiteAvatarId', 'whiteConnected', 'whiteLastHeartbeatMs', 'whiteTimeMs',
+                             'blackUid', 'blackNickname', 'blackAvatarId', 'blackConnected', 'blackLastHeartbeatMs', 'blackTimeMs',
+                             'lastActionSummary', 'turnStartedAt', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 2: Lobby member leaves or closes lobby
+                         (
+                           existing().status == 'LOBBY' &&
+                           (request.auth.uid in existing().memberUids) &&
+                           incoming().status in ['LOBBY', 'PLAYING', 'CLOSED'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'hostUid', 'memberUids', 'status', 'timeControl',
+                             'whiteUid', 'whiteNickname', 'whiteAvatarId', 'whiteConnected', 'whiteLastHeartbeatMs', 'whiteTimeMs',
+                             'blackUid', 'blackNickname', 'blackAvatarId', 'blackConnected', 'blackLastHeartbeatMs', 'blackTimeMs',
+                             'lastActionSummary', 'turnStartedAt', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 3: Playing member submits move (no undo!), heartbeat, draw offer, resign, timeout, or disconnect win
+                         (
+                           existing().status == 'PLAYING' &&
+                           (request.auth.uid in existing().memberUids) &&
+                           incoming().status in ['PLAYING', 'FINISHED', 'CLOSED'] &&
+                           incoming().moveSeq >= existing().moveSeq &&
+                           incoming().moves.size() >= existing().moves.size() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'moves', 'moveSeq', 'drawOfferBy', 'winnerColor', 'endReason', 'lastActionSummary',
+                             'whiteConnected', 'whiteLastHeartbeatMs', 'whiteTimeMs',
+                             'blackConnected', 'blackLastHeartbeatMs', 'blackTimeMs',
+                             'turnStartedAt', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 4: Post-game rematch voting, starting rematch, or leaving/closing room
+                         (
+                           existing().status == 'FINISHED' &&
+                           (request.auth.uid in existing().memberUids) &&
+                           incoming().status in ['FINISHED', 'PLAYING', 'CLOSED'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'memberUids',
+                             'whiteUid', 'whiteNickname', 'whiteAvatarId', 'whiteConnected', 'whiteLastHeartbeatMs', 'whiteTimeMs', 'whiteRematchVoted',
+                             'blackUid', 'blackNickname', 'blackAvatarId', 'blackConnected', 'blackLastHeartbeatMs', 'blackTimeMs', 'blackRematchVoted',
+                             'moves', 'moveSeq', 'drawOfferBy', 'winnerColor', 'endReason', 'lastActionSummary',
+                             'turnStartedAt', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       existing().hostUid == request.auth.uid &&
+                       existing().status == 'LOBBY' &&
+                       existing().memberUids.size() <= 1;
+    }
   }
 }

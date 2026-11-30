@@ -47,15 +47,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.AnimationSpeed
-import com.example.data.AppSettings
 import com.example.data.FrameRateOption
 import com.example.data.GraphicsQuality
+import com.example.data.GraphicsSettingsState
 import com.example.ui.graphics.DisplayCapabilities
 import com.example.ui.theme.LocalLudoTheme
 import com.example.ui.theme.ludoShadow
 
 /**
- * Full "Graphics" section for the Settings screen.
+ * Full "Graphics" section shared identically by Ludo Settings and Chess Settings.
  *
  * All three segmented controls (Graphics quality, Frame rate, Animation speed) share the exact
  * same full-width [GraphicsSegmentedControl] component so their edges, height (40dp), padding,
@@ -63,7 +63,7 @@ import com.example.ui.theme.ludoShadow
  */
 @Composable
 fun GraphicsSettingsSection(
-    settings: AppSettings,
+    graphicsState: GraphicsSettingsState,
     displayCapabilities: DisplayCapabilities,
     onSelectQuality: (GraphicsQuality) -> Unit,
     onSelectFrameRate: (FrameRateOption) -> Unit,
@@ -71,18 +71,20 @@ fun GraphicsSettingsSection(
     onToggleBoardDepth: (Boolean) -> Unit,
     onToggleTokenGlow: (Boolean) -> Unit,
     onToggleParticleEffects: (Boolean) -> Unit,
-    onToggleDice3D: (Boolean) -> Unit,
+    onToggleDice3D: (Boolean) -> Unit = {},
     onToggleAnimatedBackground: (Boolean) -> Unit,
     onToggleBatterySaver: (Boolean) -> Unit,
     onToggleShowFps: (Boolean) -> Unit,
+    showDice3D: Boolean = true,
+    isChess: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val theme = LocalLudoTheme.current
     val accentBlue = theme.accessibleAccentOn(theme.blue, theme.bg)
 
     val selectedQuality: GraphicsQuality? =
-        if (settings.graphicsQuality == GraphicsQuality.CUSTOM) null else settings.graphicsQuality
-    val effectiveFrameRate = settings.effectiveFrameRate(
+        if (graphicsState.graphicsQuality == GraphicsQuality.CUSTOM) null else graphicsState.graphicsQuality
+    val effectiveFrameRate = graphicsState.effectiveFrameRate(
         supportedOptions = displayCapabilities.supportedOptions,
         maxSupportedHz = displayCapabilities.maxRefreshRateHz
     )
@@ -128,7 +130,7 @@ fun GraphicsSettingsSection(
                 modifier = Modifier.testTag("segmented_graphics_quality")
             )
             Text(
-                text = settings.graphicsQuality.description,
+                text = graphicsState.graphicsQuality.description,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = theme.mutedText,
                 maxLines = 1,
@@ -182,7 +184,7 @@ fun GraphicsSettingsSection(
             GraphicsSubSectionLabel("Animation speed")
             GraphicsSegmentedControl(
                 options = AnimationSpeed.orderedOptions,
-                selectedOption = settings.animationSpeed,
+                selectedOption = graphicsState.animationSpeed,
                 labelFor = { it.label },
                 tagFor = { "animation_speed_${it.name.lowercase()}" },
                 onSelect = onSelectAnimationSpeed,
@@ -199,40 +201,42 @@ fun GraphicsSettingsSection(
             GraphicsSwitchCard(modifier = Modifier.testTag("graphics_effects_card")) {
                 GraphicsSwitchRow(
                     title = "Board depth and shadows",
-                    subtitle = "Soft shadows under tokens and tiles",
-                    checked = settings.boardDepthEnabled,
+                    subtitle = if (isChess) "Soft shadows under pieces and board" else "Soft shadows under tokens and tiles",
+                    checked = graphicsState.boardDepthEnabled,
                     onCheckedChange = onToggleBoardDepth,
                     tag = "toggle_board_depth"
                 )
                 GraphicsRowDivider()
                 GraphicsSwitchRow(
-                    title = "Neon token glow",
-                    subtitle = "Glowing outlines, pulse on your turn",
-                    checked = settings.tokenGlowEnabled,
+                    title = if (isChess) "Neon piece glow" else "Neon token glow",
+                    subtitle = if (isChess) "Glowing outlines and neon piece accents" else "Glowing outlines, pulse on your turn",
+                    checked = graphicsState.tokenGlowEnabled,
                     onCheckedChange = onToggleTokenGlow,
                     tag = "toggle_token_glow"
                 )
                 GraphicsRowDivider()
                 GraphicsSwitchRow(
                     title = "Particle effects",
-                    subtitle = "Capture bursts, confetti, sparks",
-                    checked = settings.particleEffectsEnabled,
+                    subtitle = if (isChess) "Capture sparks, check flash & checkmate burst" else "Capture bursts, confetti, sparks",
+                    checked = graphicsState.particleEffectsEnabled,
                     onCheckedChange = onToggleParticleEffects,
                     tag = "toggle_particle_effects"
                 )
-                GraphicsRowDivider()
-                GraphicsSwitchRow(
-                    title = "3D dice",
-                    subtitle = "Rolling cube with lighting",
-                    checked = settings.dice3DEnabled,
-                    onCheckedChange = onToggleDice3D,
-                    tag = "toggle_dice_3d"
-                )
+                if (showDice3D) {
+                    GraphicsRowDivider()
+                    GraphicsSwitchRow(
+                        title = "3D dice",
+                        subtitle = "Rolling cube with lighting",
+                        checked = graphicsState.dice3DEnabled,
+                        onCheckedChange = onToggleDice3D,
+                        tag = "toggle_dice_3d"
+                    )
+                }
                 GraphicsRowDivider()
                 GraphicsSwitchRow(
                     title = "Animated background",
                     subtitle = "Slow drifting light behind the board",
-                    checked = settings.animatedBackgroundEnabled,
+                    checked = graphicsState.animatedBackgroundEnabled,
                     onCheckedChange = onToggleAnimatedBackground,
                     tag = "toggle_animated_background"
                 )
@@ -249,7 +253,7 @@ fun GraphicsSettingsSection(
                 GraphicsSwitchRow(
                     title = "Battery saver",
                     subtitle = "Caps to 60Hz and lowers effects",
-                    checked = settings.batterySaverEnabled,
+                    checked = graphicsState.batterySaverEnabled,
                     onCheckedChange = onToggleBatterySaver,
                     tag = "toggle_battery_saver"
                 )
@@ -257,7 +261,7 @@ fun GraphicsSettingsSection(
                 GraphicsSwitchRow(
                     title = "Show FPS counter",
                     subtitle = "Small number in the corner",
-                    checked = settings.showFpsCounter,
+                    checked = graphicsState.showFpsCounter,
                     onCheckedChange = onToggleShowFps,
                     tag = "toggle_show_fps"
                 )

@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.chess.data.ChessSettings
 import com.example.ui.game.DiceCube3DEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -198,5 +199,58 @@ class GraphicsSettingsTest {
             listOf(GraphicsQuality.LOW, GraphicsQuality.BALANCED, GraphicsQuality.HIGH, GraphicsQuality.ULTRA),
             GraphicsQuality.selectablePresets
         )
+    }
+
+    @Test
+    fun chessSettings_defaultsMatchLudoAppSettingsDefaults() {
+        val ludo = AppSettings()
+        val chess = ChessSettings()
+
+        assertEquals(ludo.graphicsQuality, chess.graphicsQuality)
+        assertEquals(ludo.frameRate, chess.frameRate)
+        assertEquals(ludo.animationSpeed, chess.animationSpeed)
+        assertEquals(ludo.boardDepthEnabled, chess.boardDepthEnabled)
+        assertEquals(ludo.tokenGlowEnabled, chess.tokenGlowEnabled)
+        assertEquals(ludo.particleEffectsEnabled, chess.particleEffectsEnabled)
+        assertEquals(ludo.animatedBackgroundEnabled, chess.animatedBackgroundEnabled)
+        assertEquals(ludo.batterySaverEnabled, chess.batterySaverEnabled)
+        assertEquals(ludo.showFpsCounter, chess.showFpsCounter)
+        assertEquals(ludo.soundEffectsEnabled, chess.soundEffectsEnabled)
+        assertEquals(ludo.soundEffectsVolume, chess.soundEffectsVolume, 0.0001f)
+        assertEquals(ludo.vibrationEnabled, chess.vibrationEnabled)
+    }
+
+    @Test
+    fun chessSettings_graphicsConfigAndBatterySaverOperateIndependently() {
+        val opts120 = listOf(
+            FrameRateOption.AUTO,
+            FrameRateOption.HZ_60,
+            FrameRateOption.HZ_90,
+            FrameRateOption.HZ_120
+        )
+        val chess = ChessSettings(
+            graphicsQuality = GraphicsQuality.ULTRA,
+            frameRate = FrameRateOption.HZ_120,
+            animationSpeed = AnimationSpeed.SLOW,
+            boardDepthEnabled = true,
+            tokenGlowEnabled = true,
+            particleEffectsEnabled = true,
+            animatedBackgroundEnabled = true,
+            batterySaverEnabled = true,
+            showFpsCounter = true
+        )
+
+        assertEquals(FrameRateOption.HZ_60, chess.effectiveFrameRate(opts120, 120))
+        val cfg = chess.toGraphicsConfig()
+        assertFalse(cfg.boardDepthEnabled)
+        assertFalse(cfg.tokenGlowEnabled)
+        assertTrue(cfg.particleEffectsEnabled)
+        assertFalse(cfg.animatedBackgroundEnabled)
+        assertEquals(AnimationSpeed.SLOW, cfg.animationSpeed)
+        assertTrue(cfg.showFpsCounter)
+
+        val uiState = chess.toGraphicsSettingsState()
+        assertEquals(FrameRateOption.HZ_60, uiState.effectiveFrameRate(opts120, 120))
+        assertEquals(AnimationSpeed.SLOW, uiState.animationSpeed)
     }
 }
